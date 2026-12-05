@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MMM-UI Linux
+Comment=Local music player and MPD client
+Exec=mmm-ui-linux
+Icon=mmm-ui-linux
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupNotify=true

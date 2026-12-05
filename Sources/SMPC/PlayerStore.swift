@@ -107,7 +107,7 @@ enum Page: String, CaseIterable {
                 currentSong = song
                 lastSongID = fresh.songID
                 if wasConnected, settings.showTrackIsland, let currentSong {
-                    TrackIsland.shared.show(song: currentSong)
+                    TrackIsland.shared.show(song: currentSong, duration: settings.trackIslandDuration)
                 }
             }
             if fresh.queueVersion != lastQueueVersion {

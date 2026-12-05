@@ -298,7 +298,9 @@ private struct LocalLibraryCache: Codable, Sendable {
         store.status.state = "play"
         store.currentSong = song
         store.message = "Playing \(song.displayTitle)"
-        if changedTrack && store.settings.showTrackIsland { TrackIsland.shared.show(song: song) }
+        if changedTrack && store.settings.showTrackIsland {
+            TrackIsland.shared.show(song: song, duration: store.settings.trackIslandDuration)
+        }
         publishPlayback()
     }
 

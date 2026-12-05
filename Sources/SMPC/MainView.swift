@@ -387,7 +387,10 @@ struct MainView: View {
                     .foregroundStyle(Palette.muted)
                 Text("Display").font(.system(size: 18, weight: .bold)).padding(.top, 5)
                 Toggle("Show file path below composer", isOn: $store.settings.showFilePath)
-                Toggle("Show track changes by the camera for 2 seconds", isOn: $store.settings.showTrackIsland)
+                Toggle("Show track changes by the camera", isOn: $store.settings.showTrackIsland)
+                Stepper("Title display duration: \(store.settings.trackIslandDuration) seconds",
+                        value: $store.settings.trackIslandDuration, in: 1...30)
+                    .disabled(!store.settings.showTrackIsland)
                 if !store.isLocal {
                     Text("On exit").font(.system(size: 18, weight: .bold)).padding(.top, 5)
                     Toggle("Ask whether to pause MPD before quitting", isOn: $store.settings.askPauseOnExit)

@@ -29,6 +29,7 @@ struct Settings: Codable {
     var localQueue: [Song] = []
     var showFilePath = false
     var showTrackIsland = true
+    var trackIslandDuration = 3
     var askPauseOnExit = false
 
     var autoFill: Bool {
@@ -44,7 +45,7 @@ struct Settings: Codable {
     private enum CodingKeys: String, CodingKey {
         case host, port, source, recentMPD, musicFolder, localVolume, localRandom, localRepeat,
              localConsume, localAutoFill, localFillTarget, mpdAutoFill, mpdFillTarget, localQueue,
-             autoFill, fillTarget, showFilePath, showTrackIsland, askPauseOnExit
+             autoFill, fillTarget, showFilePath, showTrackIsland, trackIslandDuration, askPauseOnExit
     }
 
     init() {}
@@ -74,6 +75,7 @@ struct Settings: Codable {
         localQueue = try container.decodeIfPresent([Song].self, forKey: .localQueue) ?? []
         showFilePath = try container.decodeIfPresent(Bool.self, forKey: .showFilePath) ?? false
         showTrackIsland = try container.decodeIfPresent(Bool.self, forKey: .showTrackIsland) ?? true
+        trackIslandDuration = min(30, max(1, try container.decodeIfPresent(Int.self, forKey: .trackIslandDuration) ?? 3))
         askPauseOnExit = try container.decodeIfPresent(Bool.self, forKey: .askPauseOnExit) ?? false
     }
 
@@ -95,6 +97,7 @@ struct Settings: Codable {
         try container.encode(localQueue, forKey: .localQueue)
         try container.encode(showFilePath, forKey: .showFilePath)
         try container.encode(showTrackIsland, forKey: .showTrackIsland)
+        try container.encode(trackIslandDuration, forKey: .trackIslandDuration)
         try container.encode(askPauseOnExit, forKey: .askPauseOnExit)
     }
 

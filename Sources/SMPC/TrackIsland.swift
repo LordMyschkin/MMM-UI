@@ -38,7 +38,7 @@ private struct TrackIslandView: View {
     private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
 
-    func show(song: Song) {
+    func show(song: Song, duration: Int) {
         guard let screen = NSApp.keyWindow?.screen ?? NSScreen.main else { return }
         let width: CGFloat = 380
         let height: CGFloat = 82
@@ -64,7 +64,7 @@ private struct TrackIslandView: View {
 
         dismissTask?.cancel()
         dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(min(30, max(1, duration))))
             guard !Task.isCancelled else { return }
             self?.hide()
         }

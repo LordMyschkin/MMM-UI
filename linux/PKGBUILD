@@ -1,0 +1,24 @@
+pkgname=mmm-ui-linux
+pkgver=0.1.0
+pkgrel=5
+pkgdesc='Native Qt music player and MPD client inspired by MMM-UI'
+arch=('x86_64')
+url='https://github.com/LordMyschkin/MMM-UI'
+license=('GPL-2.0-only')
+depends=('qt6-base' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'taglib')
+makedepends=('qt6-base')
+source=('main.cpp' 'mmm-ui-linux.pro' 'mmm-ui-linux.desktop' 'mmm-ui-linux.svg' 'LICENSE')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+build() {
+  cd "$srcdir"
+  qmake6 mmm-ui-linux.pro
+  make
+}
+
+package() {
+  install -Dm755 "$srcdir/mmm-ui-linux" "$pkgdir/usr/bin/mmm-ui-linux"
+  install -Dm644 "$srcdir/mmm-ui-linux.desktop" "$pkgdir/usr/share/applications/mmm-ui-linux.desktop"
+  install -Dm644 "$srcdir/mmm-ui-linux.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/mmm-ui-linux.svg"
+  install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
