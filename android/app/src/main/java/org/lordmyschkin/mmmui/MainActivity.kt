@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -121,7 +123,8 @@ private fun AppScreen(state: PlayerState, pickFolder: () -> Unit) {
         }
         lastSong = songKey
     }
-    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text("▶  MMM-UI", color = accent, style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -169,7 +172,7 @@ private fun AppScreen(state: PlayerState, pickFolder: () -> Unit) {
             Text("Now playing: ${song.title}", color = accent, modifier = Modifier.fillMaxWidth()
                 .background(Color(0xFF263B31), RoundedCornerShape(8.dp)).padding(8.dp))
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (item in listOf("Queue", "Library", "Search", "Settings")) {
                 val icon = when (item) {
                     "Library" -> Icons.Filled.Folder
@@ -177,9 +180,13 @@ private fun AppScreen(state: PlayerState, pickFolder: () -> Unit) {
                     "Settings" -> Icons.Filled.Settings
                     else -> Icons.Filled.MoreVert
                 }
-                OutlinedButton(onClick = { page = item }, colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = if (page == item) accent else muted)) {
-                    Icon(icon, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(item)
+                Column(Modifier.weight(1f).background(
+                    if (page == item) Color(0xFF263B31) else Color(0xFF1A222E),
+                    RoundedCornerShape(10.dp)).clickable { page = item }.padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(icon, null, Modifier.size(20.dp), tint = if (page == item) accent else muted)
+                    Text(item, color = if (page == item) accent else muted,
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
         }
