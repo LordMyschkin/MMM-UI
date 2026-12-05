@@ -3,6 +3,7 @@
 A native SwiftUI macOS music player inspired by A-mpd. The first macOS app menu lets you switch between **Local Files** and **MPD Client**. Both modes provide a compact Now Playing panel, queue, library browser, search, settings, and random queue filling.
 
 The native Qt version for Arch Linux is in [linux/](linux/README.md).
+The planned Android 15 version has its own [android/ subproject](android/README.md). It contains a design and implementation plan; no Android app has been built yet.
 
 ## Build
 
