@@ -1,5 +1,7 @@
 # Implementation plan
 
+The first installable Android app is implemented. This file remains the checklist for runtime verification and further desktop parity. Queue ordering currently uses move buttons; drag-and-drop and a release-signed App Bundle remain future work.
+
 ## 1. Project foundation
 
 - Create a standalone Android Studio/Gradle project under `android/` with an `app` module, application ID, icon, and build instructions.

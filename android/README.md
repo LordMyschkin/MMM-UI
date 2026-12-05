@@ -1,30 +1,32 @@
 # MMM-UI Android
 
-This directory is the dedicated Android subproject for MMM-UI. It is currently a design and implementation plan, not an Android application or an APK. The macOS and Linux apps remain in their existing directories.
+This directory is the dedicated Android subproject for MMM-UI. The installable app lives in `app/`; the macOS and Linux apps remain in their existing directories.
 
 ## Goal
 
-Build an Android 15 music app with a familiar MMM-UI layout and two independent modes:
+The first Android 15 app has a familiar MMM-UI layout and two independent modes:
 
 - **Local Files:** Browse a selected folder tree, queue files and folders, play audio on the device, and keep the local queue and settings between launches.
 - **MPD Client:** Connect to an existing MPD server, browse its library, edit its queue, control playback, and remember the five most recently used servers. MPD plays audio through its configured output; the phone acts as a remote control.
 
-Both modes should provide search, drag-and-drop queue ordering, random queue filling, a composer and optional file path, and a configurable track-change title display with a default of three seconds. The MPD and local queues must stay separate. The UI should adapt the existing desktop design to a phone screen rather than copy desktop menus.
+Both modes provide search, queue ordering with move buttons, random queue filling, a composer and optional file path, and a configurable title-change banner with a three-second default. The MPD and local queues remain separate. Drag-and-drop ordering is still on the roadmap.
 
-## Planned platform approach
+## Implementation
 
 - Kotlin and Jetpack Compose for the Android interface.
 - Android Media3 and a media session service for local playback and system media controls.
 - The Android folder picker for access to a user-selected music tree.
 - A separate MPD client layer using the MPD protocol; no second music database for random queue filling.
-- An optional MPD stream player using a user-configured HTTP or HTTPS URL. When enabled in MPD mode, the phone should play the server's HTTP audio output while transport controls continue to control MPD. An empty URL should use the current MPD host on port 8000.
-- Persistent preferences and queues in app storage. MPD passwords, if supported, need a separate security decision before implementation.
+- An optional MPD stream player using a user-configured HTTP or HTTPS URL. When enabled in MPD mode, the phone plays the server's HTTP audio output while the app's transport controls continue to control MPD. An empty URL uses the current MPD host on port 8000.
+- Persistent preferences and the local queue in app storage. MPD passwords remain in memory for the current app session.
 
-Android's system media notification and lock-screen controls will carry playback information. A short in-app title overlay can use the configured duration; the system may control how long its own notifications remain visible.
-Android's network configuration must allow a user-selected plain HTTP stream when needed. The MPD server must be reachable from the phone and have its own HTTP audio output; the app will not proxy or transcode audio.
+Android's system media notification and lock-screen controls carry playback information. A short in-app title banner uses the configured duration; the system may control how long its own notifications remain visible. In MPD mode, hardware media buttons are forwarded to MPD, while the system notification may still control the local stream independently.
+The app allows a user-selected plain HTTP stream when needed. The MPD server must be reachable from the phone and have its own HTTP audio output; the app does not proxy or transcode audio.
 
-## Next step
+## Build
 
-Use [PLAN.md](PLAN.md) as the implementation checklist. No Android code, build files, signing keys, or release packages have been added yet.
+Import this directory into Android Studio with JDK 17 and Android SDK 35. Alternatively, with Gradle 8.13 installed, run `gradle -p android :app:assembleDebug` from the repository root. The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions also builds a debug APK on changes to this directory. The debug APK is for testing; no Play Store signing key or release bundle is included.
+
+Use [PLAN.md](PLAN.md) for runtime verification and remaining desktop parity. Choose a host reachable from the phone; `127.0.0.1` refers to the phone itself. The stream URL may use a different host and port from the MPD command connection.
 
 References: [Android 15 SDK setup](https://developer.android.com/about/versions/15/setup-sdk), [Media3 background playback](https://developer.android.com/media/media3/session/background-playback), [Compose setup](https://developer.android.com/develop/ui/compose/setup-compose-dependencies-and-compiler).
