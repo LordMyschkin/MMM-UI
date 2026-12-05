@@ -37,6 +37,7 @@ enum Page: String, CaseIterable {
     private var lastSongID = Int.min
     private var lastQueueVersion = Int.min
     private var recent: [String] = []
+    private let mpdStream = MPDStreamPlayback()
     private lazy var local: LocalBackend = {
         let backend = LocalBackend()
         backend.store = self
@@ -84,6 +85,7 @@ enum Page: String, CaseIterable {
         worker = nil
         if isLocal { persistLocalQueue() }
         local.deactivate()
+        mpdStream.stop()
         TrackIsland.shared.hide()
         MediaControls.shared.clear()
     }
@@ -100,6 +102,11 @@ enum Page: String, CaseIterable {
             guard !isLocal else { return }
             status = fresh
             connectionText = "MPD Client · \(settings.host):\(settings.port)"
+            if let streamError = mpdStream.sync(enabled: settings.mpdStreamEnabled,
+                                                state: fresh.state, host: settings.host,
+                                                configuredURL: settings.mpdStreamURL) {
+                message = streamError
+            }
             if fresh.songID != lastSongID {
                 let wasConnected = lastSongID != Int.min
                 let song = try await mpd.currentSong()
@@ -121,6 +128,7 @@ enum Page: String, CaseIterable {
             guard !isLocal else { return }
             connectionText = "MPD Client · Disconnected"
             message = error.localizedDescription
+            mpdStream.stop()
             MediaControls.shared.clearInfo()
         }
     }
@@ -129,6 +137,10 @@ enum Page: String, CaseIterable {
         if isLocal {
             if executeLocal(command) { message = success }
             return
+        }
+        if command == "next" || command == "previous" || command.hasPrefix("playid ") ||
+            command.hasPrefix("seekid ") {
+            mpdStream.stop()
         }
         Task {
             do {
@@ -182,6 +194,7 @@ enum Page: String, CaseIterable {
     }
 
     private func switchToLocal() {
+        mpdStream.stop()
         settings.source = .local
         do { try settings.save() } catch { message = error.localizedDescription }
         local.activate()
@@ -209,6 +222,7 @@ enum Page: String, CaseIterable {
 
     func useMPDInstance(_ instance: MPDInstance) {
         guard !isLocal else { return }
+        mpdStream.stop()
         if settings.host != instance.host || settings.port != instance.port { password = "" }
         settings.host = instance.host
         settings.port = instance.port
@@ -266,6 +280,7 @@ enum Page: String, CaseIterable {
     }
 
     func saveSettings() {
+        mpdStream.stop()
         settings.port = min(65535, max(1, settings.port))
         settings.fillTarget = min(500, max(1, settings.fillTarget))
         if settings.host.trimmingCharacters(in: .whitespaces).isEmpty { settings.host = "127.0.0.1" }

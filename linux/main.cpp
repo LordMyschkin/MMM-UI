@@ -167,6 +167,8 @@ public:
         fillTarget=settings.value("fillTarget").toInt(20); autoFill=settings.value("autoFill").toBool(false);
         showPath=settings.value("showPath").toBool(false); askPause=settings.value("askPause").toBool(false);
         showTrackNotification=settings.value("showTrackNotification").toBool(false);
+        mpdStreamEnabled=settings.value("mpdStreamEnabled").toBool(false);
+        mpdStreamUrl=settings.value("mpdStreamUrl").toString();
         trackNotificationDuration=qBound(1,settings.value("trackNotificationDuration").toInt(3),30);
         randomPlay=settings.value("randomPlay").toBool(false);repeat=settings.value("repeat").toBool(false);
         consume=settings.value("consume").toBool(false);
@@ -196,7 +198,7 @@ public slots:
         updateNow();
     }
     void next() {
-        if(mode=="mpd") { mpd.command("next"); refreshMPD(); return; }
+        if(mode=="mpd") { stopStream();mpd.command("next"); refreshMPD(); return; }
         int nextIndex=currentIndex+1;
         if(consume && currentIndex>=0 && currentIndex<queue.size()) {queue.removeAt(currentIndex);nextIndex=currentIndex;}
         if(randomPlay && !queue.isEmpty()) nextIndex=QRandomGenerator::global()->bounded(queue.size());
@@ -204,17 +206,18 @@ public slots:
         if(nextIndex<0) {player->stop();currentIndex=-1;updateNow();}
         else playRow(nextIndex);
     }
-    void previous() { if(mode=="mpd") { mpd.command("previous"); refreshMPD(); } else playRow(qMax(0,currentIndex-1)); }
+    void previous() { if(mode=="mpd") { stopStream();mpd.command("previous"); refreshMPD(); } else playRow(qMax(0,currentIndex-1)); }
     void stopPlayback() { if(mode=="mpd") { mpd.command("stop"); refreshMPD(); } else { player->stop(); updateNow(); } }
     void showWindow() { showNormal(); raise(); activateWindow(); }
 private:
     QJsonObject settings; QJsonArray recent;
-    QString mode,musicFolder,browserPath,searchText;
+    QString mode,musicFolder,browserPath,searchText,mpdStreamUrl,activeStreamUrl;
     MPD mpd; QMediaPlayer *player; QAudioOutput *audio; QTimer *poll;
     QVector<Track> queue,localQueue,library,results,browserTracks;
     QStringList browserFolders,mpdFiles;
     int currentIndex=-1,localIndex=-1,fillTarget=20,trackNotificationDuration=3;
-    bool autoFill=false,showPath=false,askPause=false,showTrackNotification=false,randomPlay=false,repeat=false,consume=false,loading=false;
+    bool autoFill=false,showPath=false,askPause=false,showTrackNotification=false,mpdStreamEnabled=false,randomPlay=false,repeat=false,consume=false,loading=false;
+    qint64 streamRetryAfter=0;
     QString mpdState="stop";
     QFutureWatcher<QVector<Track>> *scanWatcher=nullptr;
     QWidget *central; QStackedWidget *pages; QueueTable *queueTable;
@@ -367,6 +370,9 @@ private:
         connect(queueTable,&QueueTable::moveRequested,this,[this](int from,int to){moveRow(from,to);});
         connect(player,&QMediaPlayer::mediaStatusChanged,this,[this](QMediaPlayer::MediaStatus s){
             if(mode=="local" && s==QMediaPlayer::EndOfMedia) next();
+            if(mode=="mpd" && s==QMediaPlayer::EndOfMedia && !activeStreamUrl.isEmpty()) {
+                activeStreamUrl.clear(); streamRetryAfter=QDateTime::currentMSecsSinceEpoch()+1000;
+            }
         });
         connect(player,&QMediaPlayer::positionChanged,this,[this](qint64 p){ if(mode=="local") {
             if(!progress->isSliderDown()) progress->setValue(int(p/1000));
@@ -375,10 +381,13 @@ private:
         connect(player,&QMediaPlayer::durationChanged,this,[this](qint64 d){ if(mode=="local") progress->setMaximum(qMax(1,int(d/1000))); });
         connect(player,&QMediaPlayer::playbackStateChanged,this,[this]{ updateNow(); });
         connect(player,&QMediaPlayer::errorOccurred,this,[this](QMediaPlayer::Error,const QString &message){
-            statusLabel->setText("Playback: "+message);
+            statusLabel->setText((mode=="mpd"?"MPD stream: ":"Playback: ")+message);
+            if(mode=="mpd" && !activeStreamUrl.isEmpty()) {
+                activeStreamUrl.clear(); streamRetryAfter=QDateTime::currentMSecsSinceEpoch()+10000;
+            }
         });
         connect(progress,&QSlider::sliderReleased,this,[this]{ if(mode=="local") player->setPosition(qint64(progress->value())*1000);
-            else { mpd.command("seekcur "+QString::number(progress->value())); refreshMPD(); } });
+            else { stopStream();mpd.command("seekcur "+QString::number(progress->value())); refreshMPD(); } });
         connect(volume,&QSlider::valueChanged,this,[this](int v){ if(mode=="local") audio->setVolume(v/100.0f);
             else mpd.command("setvol "+QString::number(v)); });
         connect(libraryTable,&QTableWidget::cellDoubleClicked,this,[this](int row,int){
@@ -407,6 +416,8 @@ private:
         settings["fillTarget"]=fillTarget; settings["autoFill"]=autoFill;
         settings["showPath"]=showPath; settings["askPause"]=askPause;
         settings["showTrackNotification"]=showTrackNotification;
+        settings["mpdStreamEnabled"]=mpdStreamEnabled;
+        settings["mpdStreamUrl"]=mpdStreamUrl;
         settings["trackNotificationDuration"]=trackNotificationDuration;
         settings["randomPlay"]=randomPlay;settings["repeat"]=repeat;settings["consume"]=consume;
         settings["volume"]=audio->volume(); settings["recent"]=recent;
@@ -422,9 +433,30 @@ private:
         localIndex=o.value("index").toInt(-1);
         if(mode=="local") {queue=localQueue;currentIndex=localIndex;}
     }
+    void stopStream() {
+        if(!activeStreamUrl.isEmpty() || player->source().isValid()) {
+            player->stop();player->setSource(QUrl());
+        }
+        activeStreamUrl.clear();streamRetryAfter=0;
+    }
+    void syncStream() {
+        if(mode!="mpd" || !mpdStreamEnabled || mpdState!="play") {stopStream();return;}
+        QString address=mpdStreamUrl.trimmed();
+        if(address.isEmpty()) address="http://"+mpd.host+":8000/";
+        QUrl url(address,QUrl::StrictMode);
+        if(!url.isValid() || (url.scheme()!="http" && url.scheme()!="https") || url.host().isEmpty()) {
+            stopStream();statusLabel->setText("MPD stream: enter a valid HTTP or HTTPS URL in Settings");return;
+        }
+        if(activeStreamUrl==address) return;
+        if(QDateTime::currentMSecsSinceEpoch()<streamRetryAfter) return;
+        player->stop();player->setSource(QUrl());
+        activeStreamUrl=address;
+        player->setSource(url);player->play();
+    }
     void switchMode(const QString &nextMode) {
         if(mode==nextMode) return;
         if(mode=="local") { localQueue=queue; localIndex=currentIndex; saveLocal(); player->stop(); }
+        else stopStream();
         mode=nextMode; currentIndex=-1; browserPath.clear();
         if(mode=="local") {queue=localQueue;currentIndex=localIndex;}
         else {queue.clear();refreshMPD();}
@@ -458,7 +490,7 @@ private:
     }
     void playRow(int row) {
         if(row<0 || row>=queue.size()) { if(mode=="local") player->stop(); return; }
-        if(mode=="mpd") {mpd.command("playid "+QString::number(queue[row].id));refreshMPD();return;}
+        if(mode=="mpd") {stopStream();mpd.command("playid "+QString::number(queue[row].id));refreshMPD();return;}
         currentIndex=row; player->setSource(QUrl::fromLocalFile(queue[row].path)); player->play(); updateNow();
         notifyTrackChange();
     }
@@ -508,7 +540,7 @@ private:
         if(mode!="mpd") return;
         QString previousPath=current().path;
         auto st=MPD::fields(mpd.command("status"));
-        if(st.isEmpty()) {statusLabel->setText("MPD: "+mpd.error); return;}
+        if(st.isEmpty()) {mpdState="stop";stopStream();statusLabel->setText("MPD: "+mpd.error); return;}
         mpdState=st.value("state","stop");
         randomPlay=st.value("random")=="1";repeat=st.value("repeat")=="1";consume=st.value("consume")=="1";
         {QSignalBlocker a(randomCheck),b(repeatCheck),c(consumeCheck);
@@ -523,6 +555,7 @@ private:
         int vol=st.value("volume","-1").toInt(); if(vol>=0) {QSignalBlocker block(volume);volume->setValue(vol);}
         statusLabel->setText(QString("MPD connected · %1 tracks").arg(queue.size()));
         updateNow(); maybeFill();
+        syncStream();
         if(!previousPath.isEmpty() && current().path!=previousPath) notifyTrackChange();
     }
     void browse(const QString &path) {
@@ -630,6 +663,12 @@ private:
         auto *host=new QComboBox;host->setEditable(true);for(auto v:recent)host->addItem(v.toString());
         host->setEditText(mpd.host+":"+QString::number(mpd.port));
         auto *password=new QLineEdit(mpd.password);password->setEchoMode(QLineEdit::Password);
+        auto *streamCheck=new QCheckBox("Play MPD stream on this computer");
+        streamCheck->setChecked(mpdStreamEnabled);
+        auto *streamAddress=new QLineEdit(mpdStreamUrl);
+        streamAddress->setPlaceholderText("http://"+mpd.host+":8000/");
+        streamAddress->setEnabled(mpdStreamEnabled);
+        connect(streamCheck,&QCheckBox::toggled,streamAddress,&QWidget::setEnabled);
         auto *target=new QSpinBox;target->setRange(1,500);target->setValue(fillTarget);
         auto *autoCheck=new QCheckBox("Keep this many random tracks in the queue");autoCheck->setChecked(autoFill);
         auto *pathCheck=new QCheckBox("Show file path below composer");pathCheck->setChecked(showPath);
@@ -646,6 +685,7 @@ private:
         connect(rescan,&QPushButton::clicked,&d,[&]{musicFolder=folder->text();library.clear();scanLocal(true);});
         form->addRow("Source",source);form->addRow("Music folder",folderRow);
         form->addRow("MPD host:port",host);form->addRow("MPD password",password);
+        form->addRow(streamCheck);form->addRow("MPD stream URL",streamAddress);
         form->addRow("Fill target",target);form->addRow(autoCheck);form->addRow(pathCheck);
         form->addRow(notificationCheck);form->addRow("Title display duration",notificationDuration);
         form->addRow(pauseCheck);form->addRow(rescan);
@@ -659,6 +699,8 @@ private:
         QString recentItem=mpd.host+":"+QString::number(mpd.port);QJsonArray next;
         next.append(recentItem);for(auto v:recent)if(v.toString()!=recentItem&&next.size()<5)next.append(v);recent=next;
         fillTarget=target->value();autoFill=autoCheck->isChecked();showPath=pathCheck->isChecked();
+        mpdStreamEnabled=streamCheck->isChecked();mpdStreamUrl=streamAddress->text().trimmed();
+        if(mode=="mpd") stopStream();
         showTrackNotification=notificationCheck->isChecked();
         trackNotificationDuration=notificationDuration->value();askPause=pauseCheck->isChecked();
         if(previousFolder!=musicFolder) {library.clear();scanLocal(false);}

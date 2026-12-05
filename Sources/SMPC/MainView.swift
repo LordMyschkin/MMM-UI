@@ -375,6 +375,12 @@ struct MainView: View {
                     }
                     Text("MPD password (kept only for this session)").foregroundStyle(Palette.muted)
                     SecureField("Password", text: $store.password)
+                    Text("Audio on this Mac").font(.system(size: 18, weight: .bold)).padding(.top, 5)
+                    Toggle("Play MPD stream on this Mac", isOn: $store.settings.mpdStreamEnabled)
+                    TextField("http://\(store.settings.host):8000/", text: $store.settings.mpdStreamURL)
+                        .disabled(!store.settings.mpdStreamEnabled)
+                    Text("Leave the URL empty for the MPD host on port 8000. MPD needs an HTTP audio output; playback controls still operate the MPD server.")
+                        .foregroundStyle(Palette.muted)
                 }
                 Text("Library shuffle").font(.system(size: 18, weight: .bold)).padding(.top, 5)
                 Toggle("Fill queue with random library tracks", isOn: $store.settings.autoFill)

@@ -26,6 +26,8 @@ struct Settings: Codable {
     var localFillTarget = 20
     var mpdAutoFill = false
     var mpdFillTarget = 20
+    var mpdStreamEnabled = false
+    var mpdStreamURL = ""
     var localQueue: [Song] = []
     var showFilePath = false
     var showTrackIsland = true
@@ -44,7 +46,8 @@ struct Settings: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case host, port, source, recentMPD, musicFolder, localVolume, localRandom, localRepeat,
-             localConsume, localAutoFill, localFillTarget, mpdAutoFill, mpdFillTarget, localQueue,
+             localConsume, localAutoFill, localFillTarget, mpdAutoFill, mpdFillTarget,
+             mpdStreamEnabled, mpdStreamURL, localQueue,
              autoFill, fillTarget, showFilePath, showTrackIsland, trackIslandDuration, askPauseOnExit
     }
 
@@ -72,6 +75,8 @@ struct Settings: Codable {
             ?? (source == .mpd ? oldAutoFill : false)
         mpdFillTarget = try container.decodeIfPresent(Int.self, forKey: .mpdFillTarget)
             ?? (source == .mpd ? oldFillTarget : 20)
+        mpdStreamEnabled = try container.decodeIfPresent(Bool.self, forKey: .mpdStreamEnabled) ?? false
+        mpdStreamURL = try container.decodeIfPresent(String.self, forKey: .mpdStreamURL) ?? ""
         localQueue = try container.decodeIfPresent([Song].self, forKey: .localQueue) ?? []
         showFilePath = try container.decodeIfPresent(Bool.self, forKey: .showFilePath) ?? false
         showTrackIsland = try container.decodeIfPresent(Bool.self, forKey: .showTrackIsland) ?? true
@@ -94,6 +99,8 @@ struct Settings: Codable {
         try container.encode(localFillTarget, forKey: .localFillTarget)
         try container.encode(mpdAutoFill, forKey: .mpdAutoFill)
         try container.encode(mpdFillTarget, forKey: .mpdFillTarget)
+        try container.encode(mpdStreamEnabled, forKey: .mpdStreamEnabled)
+        try container.encode(mpdStreamURL, forKey: .mpdStreamURL)
         try container.encode(localQueue, forKey: .localQueue)
         try container.encode(showFilePath, forKey: .showFilePath)
         try container.encode(showTrackIsland, forKey: .showTrackIsland)
