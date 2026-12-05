@@ -304,6 +304,7 @@ private:
         statusLabel=new QLabel("Ready"); statusLabel->setObjectName("muted"); root->addWidget(statusLabel);
         setStyleSheet(R"(QWidget { background:#10151d; color:#eef2f5; font-size:12px; }
             QFrame#now { background:#233347; border:1px solid #3d5146; border-radius:10px; }
+            QLabel { background:transparent; border:0; }
             QFrame#side { background:#1a222e; border:1px solid #303b49; border-radius:10px; }
             QStackedWidget { background:#1a222e; border:1px solid #303b49; border-radius:10px; }
             QLabel#brand { font-size:19px; font-weight:bold; color:#b8f36b; }

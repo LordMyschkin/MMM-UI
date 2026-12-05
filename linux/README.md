@@ -23,5 +23,5 @@ In MPD Client mode, **Play MPD stream on this computer** can also play an MPD HT
 
 ```sh
 makepkg -f
-sudo pacman -U ./mmm-ui-linux-0.1.0-6-x86_64.pkg.tar.zst
+sudo pacman -U ./mmm-ui-linux-0.1.0-7-x86_64.pkg.tar.zst
 ```
