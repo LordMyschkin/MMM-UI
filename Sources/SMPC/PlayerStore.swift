@@ -27,6 +27,7 @@ enum Page: String, CaseIterable {
     @Published var menuBarMode = false
     @Published var statistics: MPDStatistics?
     @Published var isFilling = false
+    @Published var streamReachable = false
     @Published var seekDraft = 0.0
     @Published var volumeDraft = 0.0
     @Published var seeking = false
@@ -38,6 +39,8 @@ enum Page: String, CaseIterable {
     private var lastQueueVersion = Int.min
     private var recent: [String] = []
     private let mpdStream = MPDStreamPlayback()
+    private var streamProbeKey = ""
+    private var lastStreamProbe = Date.distantPast
     private lazy var local: LocalBackend = {
         let backend = LocalBackend()
         backend.store = self
@@ -102,10 +105,12 @@ enum Page: String, CaseIterable {
             guard !isLocal else { return }
             status = fresh
             connectionText = "MPD Client · \(settings.host):\(settings.port)"
-            if let streamError = mpdStream.sync(enabled: settings.mpdStreamEnabled,
+            probeStreamAvailability()
+            if let streamError = mpdStream.sync(enabled: settings.mpdStreamEnabled && streamReachable,
                                                 state: fresh.state, host: settings.host,
                                                 configuredURL: settings.mpdStreamURL) {
                 message = streamError
+                streamReachable = false
             }
             if fresh.songID != lastSongID {
                 let wasConnected = lastSongID != Int.min
@@ -129,6 +134,7 @@ enum Page: String, CaseIterable {
             connectionText = "MPD Client · Disconnected"
             message = error.localizedDescription
             mpdStream.stop()
+            streamReachable = false
             MediaControls.shared.clearInfo()
         }
     }
@@ -195,6 +201,7 @@ enum Page: String, CaseIterable {
 
     private func switchToLocal() {
         mpdStream.stop()
+        streamReachable = false
         settings.source = .local
         do { try settings.save() } catch { message = error.localizedDescription }
         local.activate()
@@ -222,15 +229,55 @@ enum Page: String, CaseIterable {
 
     func useMPDInstance(_ instance: MPDInstance) {
         guard !isLocal else { return }
+        settings.rememberMPD()
         mpdStream.stop()
         if settings.host != instance.host || settings.port != instance.port { password = "" }
         settings.host = instance.host
         settings.port = instance.port
+        settings.mpdStreamURL = settings.recentMPD.first(where: { $0.id == instance.id })?.streamURL ?? instance.streamURL
+        streamReachable = false
         settings.rememberMPD()
         do { try settings.save() } catch { message = error.localizedDescription }
         lastSongID = Int.min
         lastQueueVersion = Int.min
+        probeStreamAvailability(force: true)
         Task { await refresh(); await browse("") }
+    }
+
+    func toggleLocalStream() {
+        guard !isLocal, streamReachable else { return }
+        settings.mpdStreamEnabled.toggle()
+        if settings.mpdStreamEnabled {
+            if let error = mpdStream.sync(enabled: true, state: status.state,
+                                          host: settings.host, configuredURL: settings.mpdStreamURL) {
+                message = error
+            }
+        } else { mpdStream.stop() }
+        do { try settings.save() } catch { message = error.localizedDescription }
+    }
+
+    private func probeStreamAvailability(force: Bool = false) {
+        let address = settings.mpdStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = "\(settings.host):\(settings.port)|\(address)"
+        guard !isLocal, !address.isEmpty else {
+            streamReachable = false; mpdStream.stop(); return
+        }
+        if !force && key == streamProbeKey && Date().timeIntervalSince(lastStreamProbe) < 15 { return }
+        if key != streamProbeKey { streamReachable = false }
+        streamProbeKey = key
+        lastStreamProbe = Date()
+        Task {
+            let reachable = await MPDStreamPlayback.isReachable(address)
+            guard !isLocal, key == streamProbeKey else { return }
+            streamReachable = reachable
+            if reachable && settings.mpdStreamEnabled &&
+                connectionText == "MPD Client · \(settings.host):\(settings.port)" {
+                if let error = mpdStream.sync(enabled: true, state: status.state,
+                                              host: settings.host, configuredURL: address) {
+                    message = error
+                }
+            } else { mpdStream.stop() }
+        }
     }
 
     func moveToMenuBar() {
@@ -290,6 +337,7 @@ enum Page: String, CaseIterable {
         if isLocal {
             local.browse(browserPath)
         } else {
+            probeStreamAvailability(force: true)
             lastQueueVersion = Int.min
             lastSongID = Int.min
             Task { await refresh(); await browse(browserPath) }

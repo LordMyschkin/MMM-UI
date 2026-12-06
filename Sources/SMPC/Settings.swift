@@ -8,8 +8,20 @@ enum SourceMode: String, Codable {
 struct MPDInstance: Codable, Hashable, Identifiable {
     var host: String
     var port: Int
+    var streamURL: String = ""
     var id: String { "\(host.lowercased()):\(port)" }
     var label: String { "\(host):\(port)" }
+
+    private enum CodingKeys: String, CodingKey { case host, port, streamURL }
+    init(host: String, port: Int, streamURL: String = "") {
+        self.host = host; self.port = port; self.streamURL = streamURL
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        host = try values.decode(String.self, forKey: .host)
+        port = try values.decode(Int.self, forKey: .port)
+        streamURL = try values.decodeIfPresent(String.self, forKey: .streamURL) ?? ""
+    }
 }
 
 struct Settings: Codable {
@@ -77,6 +89,13 @@ struct Settings: Codable {
             ?? (source == .mpd ? oldFillTarget : 20)
         mpdStreamEnabled = try container.decodeIfPresent(Bool.self, forKey: .mpdStreamEnabled) ?? false
         mpdStreamURL = try container.decodeIfPresent(String.self, forKey: .mpdStreamURL) ?? ""
+        if mpdStreamURL.isEmpty && mpdStreamEnabled { mpdStreamURL = "http://\(host):8000/" }
+        if let saved = recentMPD.first(where: { $0.id == MPDInstance(host: host, port: port).id }),
+           !saved.streamURL.isEmpty {
+            mpdStreamURL = saved.streamURL
+        } else if let index = recentMPD.firstIndex(where: { $0.id == MPDInstance(host: host, port: port).id }) {
+            recentMPD[index].streamURL = mpdStreamURL
+        }
         localQueue = try container.decodeIfPresent([Song].self, forKey: .localQueue) ?? []
         showFilePath = try container.decodeIfPresent(Bool.self, forKey: .showFilePath) ?? false
         showTrackIsland = try container.decodeIfPresent(Bool.self, forKey: .showTrackIsland) ?? true
@@ -145,7 +164,8 @@ struct Settings: Codable {
     mutating func rememberMPD() {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanHost.isEmpty else { return }
-        let instance = MPDInstance(host: cleanHost, port: min(65535, max(1, port)))
+        let instance = MPDInstance(host: cleanHost, port: min(65535, max(1, port)),
+                                   streamURL: mpdStreamURL.trimmingCharacters(in: .whitespacesAndNewlines))
         recentMPD.removeAll { $0.id == instance.id }
         recentMPD.insert(instance, at: 0)
         recentMPD = Array(recentMPD.prefix(5))

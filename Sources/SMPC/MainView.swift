@@ -51,6 +51,7 @@ private final class FirstMouseNSButton: NSButton {
 private struct FirstMousePlayerButton: NSViewRepresentable {
     let symbol: String
     let accent: Bool
+    let enabled: Bool
     let help: String
     let action: () -> Void
 
@@ -78,15 +79,18 @@ private struct FirstMousePlayerButton: NSViewRepresentable {
 
     func updateNSView(_ button: FirstMouseNSButton, context: Context) {
         context.coordinator.action = action
+        button.isEnabled = enabled
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
             .withSymbolConfiguration(.init(pointSize: 16, weight: .bold))
-        button.contentTintColor = accent
+        button.contentTintColor = !enabled
+            ? NSColor(srgbRed: 105 / 255, green: 118 / 255, blue: 128 / 255, alpha: 1)
+            : accent
             ? NSColor(srgbRed: 23 / 255, green: 35 / 255, blue: 22 / 255, alpha: 1)
             : NSColor(srgbRed: 238 / 255, green: 242 / 255, blue: 245 / 255, alpha: 1)
-        button.layer?.backgroundColor = accent
+        button.layer?.backgroundColor = accent && enabled
             ? NSColor(srgbRed: 184 / 255, green: 243 / 255, blue: 107 / 255, alpha: 1).cgColor
             : NSColor(srgbRed: 38 / 255, green: 52 / 255, blue: 67 / 255, alpha: 1).cgColor
-        button.layer?.borderColor = accent
+        button.layer?.borderColor = accent && enabled
             ? NSColor(srgbRed: 184 / 255, green: 243 / 255, blue: 107 / 255, alpha: 1).cgColor
             : NSColor(srgbRed: 58 / 255, green: 74 / 255, blue: 89 / 255, alpha: 1).cgColor
         button.toolTip = help
@@ -190,6 +194,15 @@ struct MainView: View {
                     playerButton(store.status.state == "play" ? "pause.fill" : "play.fill", accent: true,
                                  help: "Play or pause") { store.playPause() }
                     playerButton("forward.end.fill", help: "Next track") { store.next() }
+                    if !store.isLocal {
+                        playerButton("music.note", accent: store.settings.mpdStreamEnabled,
+                                     enabled: store.streamReachable,
+                                     help: store.streamReachable
+                                        ? (store.settings.mpdStreamEnabled ? "Stop audio on this Mac" : "Play audio on this Mac")
+                                        : "Configure a reachable stream URL in Settings") {
+                            store.toggleLocalStream()
+                        }
+                    }
                 }
             }
             HStack(spacing: 8) {
@@ -214,9 +227,9 @@ struct MainView: View {
         return [song.artist, song.album].filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
 
-    private func playerButton(_ symbol: String, accent: Bool = false, help: String,
+    private func playerButton(_ symbol: String, accent: Bool = false, enabled: Bool = true, help: String,
                               action: @escaping () -> Void) -> some View {
-        FirstMousePlayerButton(symbol: symbol, accent: accent, help: help, action: action)
+        FirstMousePlayerButton(symbol: symbol, accent: accent, enabled: enabled, help: help, action: action)
             .frame(width: accent ? 41 : 37, height: accent ? 37 : 35)
     }
 
@@ -376,10 +389,8 @@ struct MainView: View {
                     Text("MPD password (kept only for this session)").foregroundStyle(Palette.muted)
                     SecureField("Password", text: $store.password)
                     Text("Audio on this Mac").font(.system(size: 18, weight: .bold)).padding(.top, 5)
-                    Toggle("Play MPD stream on this Mac", isOn: $store.settings.mpdStreamEnabled)
-                    TextField("http://\(store.settings.host):8000/", text: $store.settings.mpdStreamURL)
-                        .disabled(!store.settings.mpdStreamEnabled)
-                    Text("Leave the URL empty for the MPD host on port 8000. MPD needs an HTTP audio output; playback controls still operate the MPD server.")
+                    TextField("Stream URL for this MPD server", text: $store.settings.mpdStreamURL)
+                    Text("Enter the server's HTTP audio URL, then use the note button beside playback controls. The button is available when the stream is reachable.")
                         .foregroundStyle(Palette.muted)
                 }
                 Text("Library shuffle").font(.system(size: 18, weight: .bold)).padding(.top, 5)

@@ -1,6 +1,6 @@
 pkgname=mmm-ui-linux
 pkgver=0.1.0
-pkgrel=7
+pkgrel=8
 pkgdesc='Native Qt music player and MPD client inspired by MMM-UI'
 arch=('x86_64')
 url='https://github.com/LordMyschkin/MMM-UI'

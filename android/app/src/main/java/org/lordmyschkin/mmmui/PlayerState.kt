@@ -18,6 +18,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.concurrent.Executor
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +40,9 @@ class PlayerState(private val context: Context) {
     private var password = ""
     private var streamAddress = ""
     private var streamSongId = -1
+    private val streamUrls = runCatching { JSONObject(prefs.getString("streamUrls", "{}") ?: "{}") }.getOrDefault(JSONObject())
+    private var lastStreamProbe = 0L
+    private var streamProbeKey = ""
     private val folderRefs = mutableMapOf<String, DocumentFile>()
     private val folderParents = mutableMapOf<String, String>()
 
@@ -46,7 +51,9 @@ class PlayerState(private val context: Context) {
     var host by mutableStateOf(prefs.getString("host", "127.0.0.1") ?: "127.0.0.1")
     var port by mutableStateOf(prefs.getInt("port", 6600).toString())
     var streamEnabled by mutableStateOf(prefs.getBoolean("streamEnabled", false))
-    var streamUrl by mutableStateOf(prefs.getString("streamUrl", "") ?: "")
+    var streamUrl by mutableStateOf(streamUrls.optString("${host}:${port}", prefs.getString("streamUrl", "") ?: ""))
+    var streamReachable by mutableStateOf(false)
+        private set
     var autoFill by mutableStateOf(prefs.getBoolean("autoFill", false))
     var fillTarget by mutableStateOf(prefs.getInt("fillTarget", 20).toString())
     var showPath by mutableStateOf(prefs.getBoolean("showPath", false))
@@ -90,6 +97,7 @@ class PlayerState(private val context: Context) {
         val saved = prefs.getString("recentServers", "") ?: ""
         recentServers.addAll(saved.split('|').filter { it.isNotBlank() })
         connectMedia()
+        probeStream(true)
         if (mode == "local") browseLocal(folderUri) else browseMpd("")
         polling = scope.launch {
             while (isActive) {
@@ -142,6 +150,7 @@ class PlayerState(private val context: Context) {
                     }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         message = "Audio: ${error.errorCodeName}"
+                        if (mode == "mpd") { streamReachable = false; stopStream() }
                     }
                 })
                 if (mode == "mpd") syncStream()
@@ -167,13 +176,20 @@ class PlayerState(private val context: Context) {
         port = (port.toIntOrNull()?.coerceIn(1, 65535) ?: 6600).toString()
         fillTarget = target().toString()
         titleDuration = (titleDuration.toIntOrNull()?.coerceIn(1, 30) ?: 3).toString()
+        saveCurrentStream()
         val endpoint = "${host.trim()}:$port"
+        val savedEndpoint = "${prefs.getString("host", "127.0.0.1")}:${prefs.getInt("port", 6600)}"
+        if (mode == "mpd" && endpoint != savedEndpoint) {
+            mpdStatus = MpdStatus()
+            mpdQueue.clear()
+        }
         recentServers.remove(endpoint)
         recentServers.add(0, endpoint)
         while (recentServers.size > 5) recentServers.removeAt(recentServers.lastIndex)
         prefs.edit()
             .putString("host", host.trim()).putInt("port", port.toInt())
             .putBoolean("streamEnabled", streamEnabled).putString("streamUrl", streamUrl.trim())
+            .putString("streamUrls", streamUrls.toString())
             .putBoolean("autoFill", autoFill).putInt("fillTarget", target())
             .putBoolean("showPath", showPath).putBoolean("showTitleChange", showTitleChange)
             .putInt("titleDuration", titleDuration.toInt())
@@ -181,6 +197,7 @@ class PlayerState(private val context: Context) {
             .apply()
         updateRuntime()
         stopStream()
+        probeStream(true)
         message = "Settings saved"
         if (mode == "mpd") { refreshMpd(); browseMpd(browserPath) }
     }
@@ -188,8 +205,12 @@ class PlayerState(private val context: Context) {
     fun useServer(endpoint: String) {
         val separator = endpoint.lastIndexOf(':')
         if (separator <= 0) return
+        saveCurrentStream()
+        stopStream()
         host = endpoint.substring(0, separator)
         port = endpoint.substring(separator + 1)
+        streamUrl = streamUrls.optString(endpoint, "")
+        streamReachable = false
         password = ""
         saveSettings()
     }
@@ -203,7 +224,45 @@ class PlayerState(private val context: Context) {
         prefs.edit().putString("mode", mode).apply()
         searchResults.clear()
         if (mode == "local") browseLocal(folderUri)
-        else { browseMpd(""); refreshMpd() }
+        else { browseMpd(""); probeStream(true); refreshMpd() }
+    }
+
+    private fun saveCurrentStream() {
+        val endpoint = "${host.trim()}:${port.toIntOrNull() ?: 6600}"
+        streamUrls.put(endpoint, streamUrl.trim())
+        prefs.edit().putString("streamUrls", streamUrls.toString()).apply()
+    }
+
+    fun toggleStream() {
+        if (mode != "mpd" || !streamReachable) return
+        streamEnabled = !streamEnabled
+        prefs.edit().putBoolean("streamEnabled", streamEnabled).apply()
+        if (streamEnabled) syncStream() else stopStream()
+    }
+
+    private fun probeStream(force: Boolean = false) {
+        val address = streamUrl.trim()
+        val key = "${host.trim()}:$port|$address"
+        if (mode != "mpd" || address.isEmpty()) { streamReachable = false; stopStream(); return }
+        val now = System.currentTimeMillis()
+        if (!force && key == streamProbeKey && now - lastStreamProbe < 15_000) return
+        if (key != streamProbeKey) streamReachable = false
+        streamProbeKey = key; lastStreamProbe = now
+        scope.launch {
+            val reachable = withContext(Dispatchers.IO) {
+                runCatching {
+                    val url = URL(address)
+                    require(url.protocol == "http" || url.protocol == "https")
+                    val connection = url.openConnection() as HttpURLConnection
+                    connection.connectTimeout = 2500; connection.readTimeout = 2500
+                    try { connection.responseCode in 200..299 } finally { connection.disconnect() }
+                }.getOrDefault(false)
+            }
+            if (mode == "mpd" && key == streamProbeKey) {
+                streamReachable = reachable
+                if (reachable) syncStream() else stopStream()
+            }
+        }
     }
 
     fun chooseFolder(uri: Uri) {
@@ -440,6 +499,7 @@ class PlayerState(private val context: Context) {
                 mpdStatus = status
                 mpdQueue.clear(); mpdQueue.addAll(songs)
                 random = status.random; repeat = status.repeat; consume = status.consume
+                probeStream()
                 syncStream()
                 if (autoFill && songs.size < target() && !filling) fillTo(target())
             } catch (error: Exception) {
@@ -450,8 +510,8 @@ class PlayerState(private val context: Context) {
 
     private fun syncStream() {
         val player = media ?: return
-        if (mode != "mpd" || !streamEnabled || mpdStatus.state != "play") { stopStream(); return }
-        val address = streamUrl.trim().ifEmpty { "http://${host.trim()}:8000/" }
+        if (mode != "mpd" || !streamEnabled || !streamReachable || mpdStatus.state != "play") { stopStream(); return }
+        val address = streamUrl.trim()
         val uri = runCatching { Uri.parse(address) }.getOrNull()
         if (uri == null || uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank()) {
             stopStream(); message = "Enter a valid MPD stream URL in Settings"; return

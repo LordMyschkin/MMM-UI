@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -160,6 +161,12 @@ private fun AppScreen(state: PlayerState, pickFolder: () -> Unit) {
                             if (state.playing) "Pause" else "Play", tint = Color(0xFF172316))
                     }
                     IconButton(onClick = state::next) { Icon(Icons.Filled.SkipNext, "Next") }
+                    if (state.mode == "mpd") IconButton(onClick = state::toggleStream,
+                        enabled = state.streamReachable) {
+                        Icon(Icons.Filled.MusicNote, if (state.streamEnabled) "Stop local stream" else "Play stream on this device",
+                            tint = if (!state.streamReachable) muted.copy(alpha = 0.4f)
+                                else if (state.streamEnabled) accent else muted)
+                    }
                 }
                 val duration = if (state.mode == "mpd") state.mpdStatus.duration else song?.duration ?: 0
                 val elapsed = if (state.mode == "mpd") state.mpdStatus.elapsed else state.localElapsed
@@ -319,10 +326,8 @@ private fun SettingsPage(state: PlayerState, modifier: Modifier, pickFolder: () 
                 OutlinedTextField(password, { password = it; state.setPassword(it) }, label = { Text("Password for this session") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     visualTransformation = PasswordVisualTransformation())
-                CheckRow("Play MPD stream on this device", state.streamEnabled) { state.streamEnabled = it }
                 OutlinedTextField(state.streamUrl, { state.streamUrl = it },
-                    label = { Text("Stream URL (empty: MPD host:8000)") },
-                    enabled = state.streamEnabled, modifier = Modifier.fillMaxWidth())
+                    label = { Text("Stream URL for this MPD server") }, modifier = Modifier.fillMaxWidth())
                 Text("Use an HTTP audio output from MPD, e.g. http://server:8000/. The app connects directly.",
                     color = muted, style = MaterialTheme.typography.bodySmall)
             }

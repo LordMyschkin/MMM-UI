@@ -17,7 +17,7 @@ Both modes provide search, queue ordering with move buttons, random queue fillin
 - Android Media3 and a media session service for local playback and system media controls.
 - The Android folder picker for access to a user-selected music tree.
 - A separate MPD client layer using the MPD protocol; no second music database for random queue filling.
-- An optional MPD stream player using a user-configured HTTP or HTTPS URL. When enabled in MPD mode, the phone plays the server's HTTP audio output while the app's transport controls continue to control MPD. An empty URL uses the current MPD host on port 8000.
+- An optional MPD stream player using an HTTP or HTTPS URL saved with each recent MPD server. The music-note button beside the playback controls switches phone audio on or off. It stays disabled when the URL is missing or unreachable. The transport controls continue to control MPD.
 - Persistent preferences and the local queue in app storage. MPD passwords remain in memory for the current app session.
 
 Android's system media notification and lock-screen controls carry playback information. A short in-app title banner uses the configured duration; the system may control how long its own notifications remain visible. In MPD mode, hardware media buttons are forwarded to MPD, while the system notification may still control the local stream independently.

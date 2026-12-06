@@ -21,7 +21,7 @@ The first installable Android app is implemented. This file remains the checklis
 - Browse and search the MPD library, edit and reorder the MPD queue, and provide transport, volume, random, repeat, and consume controls.
 - Fill the queue with random tracks from the MPD library up to a configurable target while the client is running.
 - Preserve local settings and queue when switching modes. Keep the MPD queue on the server.
-- Add **Play MPD stream on this device** and an optional HTTP/HTTPS stream URL to MPD settings. When the URL is empty, derive `http://<MPD host>:8000/`. Keep this preference separate from Local Files mode.
+- Store an HTTP/HTTPS stream URL with each recent MPD server. The music-note button in MPD mode switches local stream playback on or off and is disabled until the URL is configured and reachable. Local Files mode remains separate.
 - Play the server's HTTP audio output through the Android media service while MPD remains the source of playback state and transport commands. Stop local stream playback on mode switch or disconnection; reconnect after interruptions. Test MP3 over both HTTP and HTTPS and avoid treating the live stream as a seekable file.
 
 ## 4. Interface and release
