@@ -328,7 +328,7 @@ private fun SettingsPage(state: PlayerState, modifier: Modifier, pickFolder: () 
                     visualTransformation = PasswordVisualTransformation())
                 OutlinedTextField(state.streamUrl, { state.streamUrl = it },
                     label = { Text("Stream URL for this MPD server") }, modifier = Modifier.fillMaxWidth())
-                Text("Use an HTTP audio output from MPD, e.g. http://server:8000/. The app connects directly.",
+                Text("Leave blank to check MPD :8000 and OwnTone :3689/stream.mp3. A custom HTTP or HTTPS URL is also supported.",
                     color = muted, style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))

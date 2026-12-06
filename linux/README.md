@@ -17,11 +17,11 @@ The queue supports double-click to play and drag to reorder. Double-click a sear
 
 Settings can optionally show a desktop notification when the track changes. Its duration is adjustable from 1 to 30 seconds and defaults to 3 seconds. Local playback needs a working PipeWire or PulseAudio output. On the current `prox-eos` desktop PipeWire exposes only `auto_null` (a dummy sink), so local audio will be silent until an output device is configured; MPD playback uses the MPD server's output instead.
 
-In MPD Client mode, enter the HTTP or HTTPS stream URL for each MPD server in Settings. The music-note button beside the playback controls switches local audio on or off and stays disabled when the URL is missing or unreachable. URLs are remembered with their servers. Playback controls and queue changes still go to MPD. The local audio device must be configured for sound from this computer.
+In MPD Client mode, the app checks `http://SERVER:8000/` and `http://SERVER:3689/stream.mp3` when a server has no saved stream URL. A working audio stream is saved with that server; custom HTTP or HTTPS URLs can be entered in Settings. The music-note button beside the playback controls switches local audio on or off and stays disabled when the stream is missing or unreachable. Playback controls and queue changes still go to MPD. The local audio device must be configured for sound from this computer.
 
 ## Arch package
 
 ```sh
 makepkg -f
-sudo pacman -U ./mmm-ui-linux-0.1.0-8-x86_64.pkg.tar.zst
+sudo pacman -U ./mmm-ui-linux-0.1.0-9-x86_64.pkg.tar.zst
 ```

@@ -390,7 +390,7 @@ struct MainView: View {
                     SecureField("Password", text: $store.password)
                     Text("Audio on this Mac").font(.system(size: 18, weight: .bold)).padding(.top, 5)
                     TextField("Stream URL for this MPD server", text: $store.settings.mpdStreamURL)
-                    Text("Enter the server's HTTP audio URL, then use the note button beside playback controls. The button is available when the stream is reachable.")
+                    Text("Leave the URL empty to check MPD :8000 and OwnTone :3689/stream.mp3. The note button becomes available when an audio stream is reachable.")
                         .foregroundStyle(Palette.muted)
                 }
                 Text("Library shuffle").font(.system(size: 18, weight: .bold)).padding(.top, 5)

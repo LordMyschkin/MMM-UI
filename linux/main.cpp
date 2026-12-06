@@ -8,6 +8,7 @@
 #include <taglib/audioproperties.h>
 #include <taglib/tfile.h>
 #include <taglib/tpropertymap.h>
+#include <memory>
 
 struct Track {
     QString path, title, artist, album, composer;
@@ -225,7 +226,9 @@ private:
     bool autoFill=false,showPath=false,askPause=false,showTrackNotification=false,mpdStreamEnabled=false,streamReachable=false,randomPlay=false,repeat=false,consume=false,loading=false;
     qint64 streamRetryAfter=0;
     qint64 lastStreamProbe=0;
+    qint64 lastStreamDiscovery=0;
     QString streamProbeKey;
+    QString streamDiscoveryKey;
     QString mpdState="stop";
     QFutureWatcher<QVector<Track>> *scanWatcher=nullptr;
     QWidget *central; QStackedWidget *pages; QueueTable *queueTable;
@@ -469,8 +472,11 @@ private:
     void probeStream(bool force=false) {
         if(mode!="mpd") {streamReachable=false;updateStreamButton();return;}
         QString address=mpdStreamUrl.trimmed();
+        if(address.isEmpty()) {
+            streamReachable=false;stopStream();updateStreamButton();discoverStream();return;
+        }
         QUrl url(address,QUrl::StrictMode);
-        if(address.isEmpty() || !url.isValid() || (url.scheme()!="http" && url.scheme()!="https") || url.host().isEmpty()) {
+        if(!url.isValid() || (url.scheme()!="http" && url.scheme()!="https") || url.host().isEmpty()) {
             streamReachable=false;stopStream();updateStreamButton();return;
         }
         const QString key=mpd.host+":"+QString::number(mpd.port)+"|"+address;
@@ -495,6 +501,42 @@ private:
             }
         });
         socket->connectToHost(url.host(),quint16(url.port(url.scheme()=="https"?443:80)));
+    }
+    void discoverStream() {
+        const QString endpoint=mpd.host+":"+QString::number(mpd.port);
+        const qint64 now=QDateTime::currentMSecsSinceEpoch();
+        if(endpoint==streamDiscoveryKey && now-lastStreamDiscovery<60000) return;
+        streamDiscoveryKey=endpoint;lastStreamDiscovery=now;
+        QUrl mpdURL;mpdURL.setScheme("http");mpdURL.setHost(mpd.host);mpdURL.setPort(8000);mpdURL.setPath("/");
+        QUrl ownToneURL;ownToneURL.setScheme("http");ownToneURL.setHost(mpd.host);
+        ownToneURL.setPort(3689);ownToneURL.setPath("/stream.mp3");
+        tryStreamCandidate(endpoint,{mpdURL.toString(),ownToneURL.toString()},0);
+    }
+    void tryStreamCandidate(const QString &endpoint,const QStringList &candidates,int index) {
+        if(index>=candidates.size() || mode!="mpd" || !mpdStreamUrl.isEmpty()) return;
+        auto *manager=new QNetworkAccessManager(this);
+        QNetworkRequest request(QUrl(candidates[index]));
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);
+        auto *reply=manager->get(request);
+        auto done=std::make_shared<bool>(false);
+        auto finish=[this,manager,reply,done,endpoint,candidates,index](bool available) {
+            if(*done) return;
+            *done=true;
+            reply->abort();manager->deleteLater();
+            if(mode!="mpd" || endpoint!=mpd.host+":"+QString::number(mpd.port) || !mpdStreamUrl.isEmpty()) return;
+            if(available) {
+                mpdStreamUrl=candidates[index];streamUrls[endpoint]=mpdStreamUrl;
+                saveSettings();statusLabel->setText("Found stream: "+mpdStreamUrl);probeStream(true);
+            } else tryStreamCandidate(endpoint,candidates,index+1);
+        };
+        connect(reply,&QNetworkReply::metaDataChanged,this,[reply,finish]{
+            int status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            QString type=reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
+            finish(status>=200 && status<300 && !type.startsWith("text/") &&
+                   !type.contains("html") && !type.contains("json"));
+        });
+        connect(reply,&QNetworkReply::finished,this,[finish]{finish(false);});
+        QTimer::singleShot(3500,reply,[finish]{finish(false);});
     }
     void syncStream() {
         if(mode!="mpd" || !mpdStreamEnabled || !streamReachable || mpdState!="play") {stopStream();return;}
@@ -751,6 +793,7 @@ private:
         form->addRow("Source",source);form->addRow("Music folder",folderRow);
         form->addRow("MPD host:port",host);form->addRow("MPD password",password);
         form->addRow("Stream URL for this server",streamAddress);
+        form->addRow(new QLabel("Leave blank to check MPD :8000 and OwnTone :3689/stream.mp3."));
         form->addRow("Fill target",target);form->addRow(autoCheck);form->addRow(pathCheck);
         form->addRow(notificationCheck);form->addRow("Title display duration",notificationDuration);
         form->addRow(pauseCheck);form->addRow(rescan);

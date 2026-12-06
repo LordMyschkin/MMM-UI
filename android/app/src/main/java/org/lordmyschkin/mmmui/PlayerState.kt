@@ -43,6 +43,8 @@ class PlayerState(private val context: Context) {
     private val streamUrls = runCatching { JSONObject(prefs.getString("streamUrls", "{}") ?: "{}") }.getOrDefault(JSONObject())
     private var lastStreamProbe = 0L
     private var streamProbeKey = ""
+    private var lastStreamDiscovery = 0L
+    private var streamDiscoveryKey = ""
     private val folderRefs = mutableMapOf<String, DocumentFile>()
     private val folderParents = mutableMapOf<String, String>()
 
@@ -243,27 +245,52 @@ class PlayerState(private val context: Context) {
     private fun probeStream(force: Boolean = false) {
         val address = streamUrl.trim()
         val key = "${host.trim()}:$port|$address"
-        if (mode != "mpd" || address.isEmpty()) { streamReachable = false; stopStream(); return }
+        if (mode != "mpd") { streamReachable = false; stopStream(); return }
+        if (address.isEmpty()) { streamReachable = false; stopStream(); discoverStream(); return }
         val now = System.currentTimeMillis()
         if (!force && key == streamProbeKey && now - lastStreamProbe < 15_000) return
         if (key != streamProbeKey) streamReachable = false
         streamProbeKey = key; lastStreamProbe = now
         scope.launch {
-            val reachable = withContext(Dispatchers.IO) {
-                runCatching {
-                    val url = URL(address)
-                    require(url.protocol == "http" || url.protocol == "https")
-                    val connection = url.openConnection() as HttpURLConnection
-                    connection.connectTimeout = 2500; connection.readTimeout = 2500
-                    try { connection.responseCode in 200..299 } finally { connection.disconnect() }
-                }.getOrDefault(false)
-            }
+            val reachable = withContext(Dispatchers.IO) { isStreamAvailable(address) }
             if (mode == "mpd" && key == streamProbeKey) {
                 streamReachable = reachable
                 if (reachable) syncStream() else stopStream()
             }
         }
     }
+
+    private fun discoverStream() {
+        val endpoint = "${host.trim()}:$port"
+        val now = System.currentTimeMillis()
+        if (endpoint == streamDiscoveryKey && now - lastStreamDiscovery < 60_000) return
+        streamDiscoveryKey = endpoint; lastStreamDiscovery = now
+        scope.launch {
+            val candidates = listOf("http://${host.trim()}:8000/", "http://${host.trim()}:3689/stream.mp3")
+            val found = withContext(Dispatchers.IO) { candidates.firstOrNull(::isStreamAvailable) }
+            if (found != null && mode == "mpd" && streamUrl.isBlank() &&
+                endpoint == "${host.trim()}:$port") {
+                streamUrl = found
+                saveCurrentStream()
+                prefs.edit().putString("streamUrl", found).apply()
+                message = "Found stream: $found"
+                probeStream(true)
+            }
+        }
+    }
+
+    private fun isStreamAvailable(address: String): Boolean = runCatching {
+        val url = URL(address)
+        require(url.protocol == "http" || url.protocol == "https")
+        val connection = url.openConnection() as HttpURLConnection
+        connection.connectTimeout = 2500; connection.readTimeout = 2500
+        try {
+            val status = connection.responseCode
+            val type = connection.contentType?.lowercase().orEmpty()
+            status in 200..299 && !type.startsWith("text/") &&
+                !type.contains("html") && !type.contains("json")
+        } finally { connection.disconnect() }
+    }.getOrDefault(false)
 
     fun chooseFolder(uri: Uri) {
         context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)

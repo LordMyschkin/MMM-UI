@@ -41,6 +41,8 @@ enum Page: String, CaseIterable {
     private let mpdStream = MPDStreamPlayback()
     private var streamProbeKey = ""
     private var lastStreamProbe = Date.distantPast
+    private var streamDiscoveryKey = ""
+    private var lastStreamDiscovery = Date.distantPast
     private lazy var local: LocalBackend = {
         let backend = LocalBackend()
         backend.store = self
@@ -259,8 +261,9 @@ enum Page: String, CaseIterable {
     private func probeStreamAvailability(force: Bool = false) {
         let address = settings.mpdStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = "\(settings.host):\(settings.port)|\(address)"
-        guard !isLocal, !address.isEmpty else {
-            streamReachable = false; mpdStream.stop(); return
+        guard !isLocal else { streamReachable = false; mpdStream.stop(); return }
+        guard !address.isEmpty else {
+            streamReachable = false; mpdStream.stop(); discoverStream(); return
         }
         if !force && key == streamProbeKey && Date().timeIntervalSince(lastStreamProbe) < 15 { return }
         if key != streamProbeKey { streamReachable = false }
@@ -277,6 +280,33 @@ enum Page: String, CaseIterable {
                     message = error
                 }
             } else { mpdStream.stop() }
+        }
+    }
+
+    private func discoverStream() {
+        let endpoint = "\(settings.host):\(settings.port)"
+        if endpoint == streamDiscoveryKey && Date().timeIntervalSince(lastStreamDiscovery) < 60 { return }
+        streamDiscoveryKey = endpoint
+        lastStreamDiscovery = Date()
+        var mpdURL = URLComponents()
+        mpdURL.scheme = "http"; mpdURL.host = settings.host; mpdURL.port = 8000; mpdURL.path = "/"
+        var ownToneURL = URLComponents()
+        ownToneURL.scheme = "http"; ownToneURL.host = settings.host
+        ownToneURL.port = 3689; ownToneURL.path = "/stream.mp3"
+        let candidates = [mpdURL.url?.absoluteString, ownToneURL.url?.absoluteString].compactMap { $0 }
+        Task {
+            for candidate in candidates {
+                guard !isLocal, settings.mpdStreamURL.isEmpty,
+                      endpoint == "\(settings.host):\(settings.port)" else { return }
+                if await MPDStreamPlayback.isAudioStreamAvailable(candidate) {
+                    settings.mpdStreamURL = candidate
+                    settings.rememberMPD()
+                    do { try settings.save() } catch { message = error.localizedDescription }
+                    message = "Found stream: \(candidate)"
+                    probeStreamAvailability(force: true)
+                    return
+                }
+            }
         }
     }
 

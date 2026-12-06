@@ -23,6 +23,47 @@ private final class StreamProbeResult: @unchecked Sendable {
     }
 }
 
+private final class StreamHTTPProbe: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private let continuation: CheckedContinuation<Bool, Never>
+    private var session: URLSession?
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+
+    func start(_ url: URL) {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        self.session = session
+        session.dataTask(with: request).resume()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4) { self.finish(false) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let type = response.mimeType?.lowercased() ?? ""
+        finish((200...299).contains(status) && !type.hasPrefix("text/") &&
+               !type.contains("html") && !type.contains("json"))
+        completionHandler(.cancel)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) { finish(false) }
+
+    private func finish(_ reachable: Bool) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        lock.unlock()
+        session?.invalidateAndCancel()
+        continuation.resume(returning: reachable)
+    }
+}
+
 @MainActor final class MPDStreamPlayback {
     private let player = AVPlayer()
     private var currentURL: URL?
@@ -50,6 +91,15 @@ private final class StreamProbeResult: @unchecked Sendable {
             }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + 3) { result.finish(false) }
+        }
+    }
+
+    nonisolated static func isAudioStreamAvailable(_ address: String) async -> Bool {
+        guard let url = URL(string: address),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host != nil else { return false }
+        return await withCheckedContinuation { continuation in
+            StreamHTTPProbe(continuation).start(url)
         }
     }
 
