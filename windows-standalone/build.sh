@@ -9,4 +9,4 @@ mkdir -p build
 "$compiler" -std=c++20 -DUNICODE -D_UNICODE -O2 -Wall -Wextra -Wpedantic -flarge-source-files \
     -ffunction-sections -fdata-sections -municode -mwindows -static -s \
     main.cpp build/resources.o -o build/MMM-UI.exe -Wl,--gc-sections \
-    -ld2d1 -ldwrite -ldwmapi -lws2_32 -lgdi32 -ladvapi32 -lshell32 -luser32 -lole32 -luuid -lpropsys
+    -ld2d1 -ldwrite -ldwmapi -lws2_32 -lgdi32 -ladvapi32 -lshell32 -luser32 -lole32 -luuid -lpropsys -lshlwapi

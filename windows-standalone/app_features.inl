@@ -318,6 +318,54 @@ void App::moveTrack(int id, int position) {
     redraw();
 }
 
+void App::addFolder(int row) {
+    if (view_ != View::Library) return;
+    if (row >= 0 && (row >= static_cast<int>(items_.size()) || !items_[row].folder)) return;
+    auto path = row < 0 ? folder_ : items_[row].track.path;
+    if (!localMode_) {
+        if (!connected_) return;
+        enqueue([path](mpd::Connection& client, Response& response) {
+            client.request("add " + mpd::quote(path.empty() ? "/" : path));
+            response.notice = L"Ordner zur Warteschlange hinzugefügt";
+        });
+        return;
+    }
+    auto directory = path.empty() ? musicFolder_ : wide(path);
+    if (directory.empty()) { notice_ = L"Bitte zuerst einen Musikordner auswählen."; return; }
+    if (folderAdd_.valid()) { notice_ = L"Ein Ordner wird bereits eingelesen …"; return; }
+    auto revision = folderAddRevision_.load();
+    folderAdd_ = std::async(std::launch::async, [this, directory = std::move(directory), revision] {
+        auto tracks = local::scan(directory, utf8, folderAddRevision_, revision);
+        std::sort(tracks.begin(), tracks.end(), [](const auto& a, const auto& b) {
+            return StrCmpLogicalW(wide(a.path).c_str(), wide(b.path).c_str()) < 0;
+        });
+        return tracks;
+    });
+    notice_ = L"Ordner wird eingelesen …";
+}
+
+void App::pollFolderAdd() {
+    if (!folderAdd_.valid() || folderAdd_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    try {
+        auto tracks = folderAdd_.get();
+        auto count = tracks.size();
+        if (count) {
+            auto& target = localMode_ ? queue_ : localQueue_;
+            target.reserve(target.size() + count);
+            for (auto& track : tracks) {
+                track.id = nextLocalId_++;
+                target.push_back(std::move(track));
+            }
+            savePreferences();
+        }
+        notice_ = count ? std::to_wstring(count) + L" Titel zur lokalen Warteschlange hinzugefügt"
+                        : L"Keine unterstützten Audiodateien in diesem Ordner gefunden.";
+    } catch (const std::exception&) {
+        notice_ = L"Der Ordner konnte nicht eingelesen werden.";
+    }
+    redraw();
+}
+
 void App::addResult(int row, Action action) {
     if (row < 0 || row >= static_cast<int>(items_.size()) || items_[row].folder) return;
     auto track = items_[row].track;

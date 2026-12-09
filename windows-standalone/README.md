@@ -47,3 +47,11 @@ bash build.sh
 Der Windows-Build liegt unter `build/MMM-UI.exe`. Compiler und Ressourcen-Tool
 lassen sich über `CXX` und `WINDRES` wählen. Der Build funktioniert auch mit
 einer Linux-Toolchain für `x86_64-w64-mingw32`.
+
+## Ordner zur Warteschlange hinzufügen
+
+In der Bibliothek fügt **Hinzufügen** in einer Ordnerzeile alle Titel des
+Ordners einschließlich seiner Unterordner an. **Diesen Ordner hinzufügen**
+macht dasselbe für den gerade geöffneten Ordner. Lokale Ordner werden direkt
+angezeigt und beim Hinzufügen im Hintergrund eingelesen. Für Metadatensuche
+und Zufallsbefüllung verwendet die App weiterhin ihren Hintergrundindex.

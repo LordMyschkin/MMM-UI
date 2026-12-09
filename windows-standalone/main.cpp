@@ -12,6 +12,7 @@
 #include <dwmapi.h>
 #include <wrl/client.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <commctrl.h>
 
 #include <cmath>
@@ -206,7 +207,7 @@ private:
 
 enum class Action {
     Server, Previous, Stop, Toggle, Next, Seek, Volume, Random, Repeat, Consume,
-    Queue, Library, Search, Parent, Find, PlayRow, DeleteRow, OpenRow, AddRow, Clear, Fill, SelectRow,
+    Queue, Library, Search, Parent, Find, PlayRow, DeleteRow, OpenRow, AddRow, AddFolder, Clear, Fill, SelectRow,
     AddNext, AddPlay, Settings, CloseSettings, SaveSettings, Recent, UseRecent, LocalMode, MpdMode,
     ChooseFolder, Rescan, AutoFill, ShowPath, Banner, AskPause, UpdateDb, CheckDb, Stream, ScrollSettings, ScrollList
 };
@@ -268,6 +269,10 @@ private:
     void fillLocal(int target, bool automatic);
     void fillRemote(int target, bool automatic);
     void addResult(int row, Action action);
+    void addFolder(int row);
+    void pollFolderAdd();
+    std::future<std::vector<mpd::Track>> folderAdd_;
+    std::atomic<unsigned> folderAddRevision_{0};
     void moveTrack(int id, int position);
     void playStream();
     void stopStream();
@@ -596,7 +601,8 @@ void App::layout(float w, float h) {
             button(L"Leeren", box(right - 73, 206 + topOffset, 61, 25), Action::Clear);
     } else if (view_ == View::Library) {
         button(L"‹ Zurück", box(26, 207 + topOffset, 70, 26), Action::Parent);
-        text(folder_.empty() ? L"Musikbibliothek" : wide(folder_), box(106, 207 + topOffset, right - 120, 26), 11, Muted);
+        text(folder_.empty() ? L"Musikbibliothek" : wide(folder_), box(106, 207 + topOffset, right - 280, 26), 11, Muted);
+        button(L"Diesen Ordner hinzufügen", box(right - 166, 207 + topOffset, 154, 26), Action::AddFolder, false, -1);
     } else {
         surface(box(25, 213 + topOffset, right - 112, 35), Row, 7, Border);
         button(L"Suchen", box(right - 74, 213 + topOffset, 62, 35), Action::Find, true);
@@ -651,7 +657,8 @@ void App::layout(float w, float h) {
             button(L"Play", box(right - 111, y + 5, 53, 25), Action::PlayRow, false, i);
             button(L"×", box(right - 51, y + 5, 30, 25), Action::DeleteRow, false, i);
         } else if (folder) {
-            button(L"Öffnen", box(right - 110, y + 5, 89, 25), Action::OpenRow, false, i);
+            button(L"Öffnen", box(right - 183, y + 5, 68, 25), Action::OpenRow, false, i);
+            button(L"Hinzufügen", box(right - 110, y + 5, 89, 25), Action::AddFolder, false, i);
         } else {
             button(L"Danach", box(right - 211, y + 5, 60, 25), Action::AddNext, view_ == View::Search, i);
             button(L"Hinzufügen", box(right - 146, y + 5, 75, 25), Action::AddRow, false, i);
@@ -737,29 +744,27 @@ void App::browse(std::string path) {
         items_.clear();
         selected_ = -1;
         scroll_ = 0;
-        auto base = local::directoryPrefix(folder_.empty() ? musicFolder_ : wide(folder_));
-        std::map<std::wstring, BrowseItem> children;
-        if (!base.empty()) {
-            for (const auto& track : localLibrary_) {
-                auto path = wide(track.path);
-                if (path.size() <= base.size() || CompareStringOrdinal(path.data(), static_cast<int>(base.size()),
-                    base.data(), static_cast<int>(base.size()), TRUE) != CSTR_EQUAL) continue;
-                auto relative = std::wstring_view(path).substr(base.size());
-                auto slash = relative.find_first_of(L"\\/");
-                if (slash == relative.npos) items_.push_back({track, false});
-                else {
-                    std::wstring first(relative.substr(0, slash));
-                    mpd::Track directory;
-                    directory.title = utf8(first);
-                    directory.path = utf8(base + first);
-                    children.try_emplace(first, BrowseItem{std::move(directory), true});
-                }
+        auto base = folder_.empty() ? musicFolder_ : wide(folder_);
+        local::readDirectory(base, [&](const std::wstring& path, bool directory) {
+            mpd::Track track;
+            track.path = utf8(path);
+            track.title = utf8(local::filename(path, !directory));
+            items_.push_back({std::move(track), directory});
+            return true;
+        });
+        std::map<std::string_view, mpd::Track*> displayedFiles;
+        for (auto& item : items_) if (!item.folder) displayedFiles.emplace(item.track.path, &item.track);
+        for (const auto& indexed : localLibrary_) {
+            if (displayedFiles.empty()) break;
+            if (auto match = displayedFiles.find(indexed.path); match != displayedFiles.end()) {
+                auto* track = match->second;
+                displayedFiles.erase(match);
+                *track = indexed;
             }
         }
-        std::sort(items_.begin(), items_.end(), [](const auto& a, const auto& b) { return a.track.title < b.track.title; });
-        std::vector<BrowseItem> folders;
-        for (auto& [name, entry] : children) folders.push_back(std::move(entry));
-        items_.insert(items_.begin(), std::make_move_iterator(folders.begin()), std::make_move_iterator(folders.end()));
+        std::sort(items_.begin(), items_.end(), [](const auto& a, const auto& b) {
+            return a.folder != b.folder ? a.folder : StrCmpLogicalW(wide(a.track.title).c_str(), wide(b.track.title).c_str()) < 0;
+        });
         loading_ = false;
         redraw();
         return;
@@ -1046,6 +1051,7 @@ void App::act(Hit hit, float x) {
             else addResult(hit.value, view_ == View::Search ? Action::AddNext : Action::AddRow);
         }
         break;
+    case Action::AddFolder: addFolder(hit.value); break;
     case Action::AddRow:
     case Action::AddNext:
     case Action::AddPlay:
@@ -1130,6 +1136,7 @@ LRESULT App::handle(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_TIMER:
         if (wParam == 1) {
             pollScan();
+            pollFolderAdd();
             localStatus();
         } else if (wParam == 2) {
             if (localMode_) {
@@ -1305,7 +1312,9 @@ LRESULT App::handle(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_DESTROY:
         for (UINT id = 1; id <= 5; ++id) KillTimer(window_, id);
         ++scanRevision_;
+        ++folderAddRevision_;
         if (scan_.valid()) scan_.wait();
+        if (folderAdd_.valid()) folderAdd_.wait();
         setTray(false);
         if (worker_) savePreferences();
         audio_.clear();

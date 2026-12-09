@@ -167,42 +167,53 @@ inline mpd::Track metadata(const std::wstring& path, const auto& encode) {
     return track;
 }
 
+inline bool audioFile(std::wstring_view name) {
+    auto dot = name.find_last_of(L'.');
+    if (dot == name.npos) return false;
+    std::wstring extension(name.substr(dot));
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    return extension == L".mp3" || extension == L".m4a" || extension == L".aac" ||
+        extension == L".flac" || extension == L".wav" || extension == L".wma" ||
+        extension == L".ogg" || extension == L".opus" || extension == L".aiff" || extension == L".alac";
+}
+
+template<class Visit>
+void readDirectory(const std::wstring& folder, Visit visit) {
+    if (folder.empty()) return;
+    struct SearchHandle {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        ~SearchHandle() { if (handle != INVALID_HANDLE_VALUE) FindClose(handle); }
+    };
+    auto prefix = directoryPrefix(folder);
+    WIN32_FIND_DATAW data{};
+    SearchHandle search{FindFirstFileW((prefix + L"*").c_str(), &data)};
+    if (search.handle == INVALID_HANDLE_VALUE) return;
+    do {
+        std::wstring_view name = data.cFileName;
+        if (name == L"." || name == L".." || (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        bool directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if ((directory || audioFile(name)) && !visit(prefix + data.cFileName, directory)) break;
+    } while (FindNextFileW(search.handle, &data));
+}
+
 inline std::vector<mpd::Track> scan(const std::wstring& folder, const auto& encode,
                                     const std::atomic<unsigned>& revision, unsigned version) {
     struct ComSession {
         HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         ~ComSession() { if (SUCCEEDED(result)) CoUninitialize(); }
     } com;
-    struct SearchHandle {
-        HANDLE handle = INVALID_HANDLE_VALUE;
-        ~SearchHandle() { if (handle != INVALID_HANDLE_VALUE) FindClose(handle); }
-    };
     std::vector<mpd::Track> tracks;
     std::vector<std::wstring> pending{folder};
     while (!pending.empty() && revision == version) {
-        auto path = directoryPrefix(std::move(pending.back()));
+        auto path = std::move(pending.back());
         pending.pop_back();
-        WIN32_FIND_DATAW data{};
-        SearchHandle search{FindFirstFileW((path + L"*").c_str(), &data)};
-        if (search.handle == INVALID_HANDLE_VALUE) continue;
-        do {
-            if (revision != version) break;
-            std::wstring_view name = data.cFileName;
-            if (name == L"." || name == L".." || (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
-            if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                pending.push_back(path + data.cFileName);
-                continue;
-            }
-            auto dot = name.find_last_of(L'.');
-            if (dot == name.npos) continue;
-            std::wstring extension(name.substr(dot));
-            std::transform(extension.begin(), extension.end(), extension.begin(),
-                           [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-            if (extension == L".mp3" || extension == L".m4a" || extension == L".aac" ||
-                extension == L".flac" || extension == L".wav" || extension == L".wma" ||
-                extension == L".ogg" || extension == L".opus" || extension == L".aiff" || extension == L".alac")
-                tracks.push_back(metadata(path + data.cFileName, encode));
-        } while (FindNextFileW(search.handle, &data));
+        readDirectory(path, [&](const std::wstring& entry, bool directory) {
+            if (revision != version) return false;
+            if (directory) pending.push_back(entry);
+            else tracks.push_back(metadata(entry, encode));
+            return true;
+        });
     }
     return tracks;
 }
