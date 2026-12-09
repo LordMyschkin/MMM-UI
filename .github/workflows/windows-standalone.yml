@@ -1,0 +1,24 @@
+name: Windows Standalone x64
+on:
+  push:
+    paths:
+      - 'windows-standalone/**'
+      - '.github/workflows/windows-standalone.yml'
+  workflow_dispatch:
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64
+      - run: bash windows-standalone/build.sh
+        env:
+          CXX: x86_64-w64-mingw32-g++-posix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MMM-UI-Standalone-Windows-x64
+          path: windows-standalone/build/MMM-UI.exe
+          if-no-files-found: error
