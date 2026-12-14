@@ -6,6 +6,20 @@ The native Qt version for Arch Linux is in [linux/](linux/README.md).
 The [standalone Windows x64 app](windows-standalone/README.md) uses Win32 and Windows Media Foundation.
 The Android 15 version is a separate [android/ subproject](android/README.md) with its own app module and APK build.
 
+## macOS screenshots
+
+The queue and Now Playing view, including track metadata and playback controls.
+
+![MMM-UI showing Now Playing, the queue, playback settings, and library shuffle](docs/screenshots/macos-queue.png)
+
+In the MPD library, right-click a folder to play it now, queue it next, or add it to the end of the queue.
+
+![MPD folder context menu showing Play Now, Queue Next, and Add to End](docs/screenshots/macos-folder-menu.png)
+
+**Audio Outputs** lets you toggle individual outputs and adjust their volume on servers that support it.
+
+![Individual output switches and volume sliders](docs/screenshots/macos-audio-outputs.png)
+
 ## Build
 
 Requires macOS 14 or newer and the Swift Command Line Tools. From this directory:
@@ -21,12 +35,14 @@ The build creates `dist/MMM-UI.app`. It uses no external package dependencies. T
 
 - Double-click a queue row to play; drag a row to reorder it.
 - Choose **Local Files…** or **MPD Client** from the first macOS menu, **MMM-UI**. Local mode works without an MPD server and reads audio files recursively from a chosen folder. You can change the folder from the same menu.
-- Click the source badge at the top right of the window to switch modes. In MPD settings, the **Recent MPD servers** menu keeps the five most recently selected host and port combinations.
+- Click the source badge at the top right of the window to switch modes or connect to one of the five most recently used MPD servers.
 - Choose **Move to Menu Bar** from the **MMM-UI** menu to hide the window while playback and queue filling continue. The music-note icon opens a menu with **Show Main Window**, playback controls, and **Quit MMM-UI**. On macOS 26 and newer, allow MMM-UI in **System Settings → Menu Bar → Allow in the Menu Bar**. Clicking MMM-UI in the Dock also restores the window if macOS does not show the icon. Closing the regular window still quits the app.
 - Use Queue, Library, and Search from **Navigate**. Open the separate **Settings…** popup from **MMM-UI** (⌘,).
 - The **Playback** menu and macOS media keys control the active player in either mode.
 - Search **Next** inserts behind the current track. The Library offers Next and Add.
 - In Local Files mode, folders in Library offer **Next** and **Add** for all audio tracks below them. **Add folder** in the header adds the currently open folder tree.
+- In MPD mode, the folder context menu and **Queue Folder** add tracks recursively. Choose **Play Now** to start the first track, **Queue Next** to insert after the current track, or **Add to End** to append.
+- In MPD mode, **Audio Outputs** in the lower right lists the selected server's outputs. Per-output volume controls appear when supported, including on compatible OwnTone servers.
 - Settings can display the composer and file path, configure the connection in MPD mode, and keep a chosen number of random library tracks in the queue. The sidebar offers **Fill to 200 random tracks** in either mode.
 - The optional **Show track changes by the camera** setting displays the new title in a small overlay at the top of the screen. The duration is adjustable from 1 to 30 seconds and defaults to 3 seconds. It is an app overlay near the Mac camera, not a system Dynamic Island API.
 - In MPD Client mode, the app checks `http://SERVER:8000/` and `http://SERVER:3689/stream.mp3` when a server has no saved stream URL, and saves the first working audio stream with that server. A custom HTTP or HTTPS URL can be entered in Settings. The music-note button beside the playback controls switches local audio on or off; it stays disabled until the stream is reachable. MPD remains responsible for playback controls and the queue.

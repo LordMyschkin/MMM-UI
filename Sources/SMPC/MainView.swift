@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 private enum Palette {
@@ -289,6 +290,10 @@ struct MainView: View {
                     ActionButton(title: "Add folder") {
                         store.addFolder(store.browserPath.isEmpty ? store.settings.musicFolder : store.browserPath)
                     }
+                } else if !store.browserPath.isEmpty {
+                    Menu("Queue Folder") { mpdFolderActions(store.browserPath) }
+                        .fixedSize()
+                        .disabled(store.isAddingMPDFolder)
                 }
                 ActionButton(title: "Refresh") { Task { await store.browse(store.browserPath) } }
             }
@@ -310,6 +315,9 @@ struct MainView: View {
                         }
                         .frame(maxWidth: .infinity).padding(7)
                         .background(Palette.row, in: RoundedRectangle(cornerRadius: 7))
+                        .contextMenu {
+                            if !store.isLocal { mpdFolderActions(entry.path) }
+                        }
                     }
                     ForEach(store.entries.filter { $0.kind == "playlist" }, id: \.path) { entry in
                         HStack {
@@ -326,6 +334,15 @@ struct MainView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func mpdFolderActions(_ path: String) -> some View {
+        Button("Play Now") { store.addMPDFolder(path, action: .playNow) }
+            .disabled(store.isAddingMPDFolder)
+        Button("Queue Next") { store.addMPDFolder(path, action: .next) }
+            .disabled(store.isAddingMPDFolder)
+        Button("Add to End") { store.addMPDFolder(path, action: .append) }
+            .disabled(store.isAddingMPDFolder)
     }
 
     private var searchPage: some View {
@@ -463,10 +480,140 @@ struct MainView: View {
             }
             .disabled(store.isFilling)
             Spacer(minLength: 0)
+            if let client = store.outputClient {
+                MPDOutputMenu(client: client).id(client)
+            }
         }
         .font(.system(size: 12))
         .toggleStyle(.checkbox)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+@MainActor private final class MPDOutputPresentation: ObservableObject {
+    @Published var isOpen = false
+    @Published var outputs: [MPDOutput] = []
+    @Published var drafts: [UInt32: Int] = [:]
+    @Published var busy = true
+    @Published var error: String?
+}
+
+private struct MPDOutputMenu: View {
+    let client: MPDClient
+    @StateObject private var presentation = MPDOutputPresentation()
+
+    var body: some View {
+        Button {
+            presentation.isOpen.toggle()
+        } label: {
+            HStack {
+                Label("Audio Outputs", systemImage: "speaker.wave.2")
+                Spacer()
+                Image(systemName: "chevron.down").font(.caption)
+            }
+        }
+        .popover(isPresented: $presentation.isOpen, arrowEdge: .bottom) {
+            MPDOutputControls(client: client, presentation: presentation)
+        }
+    }
+}
+
+private struct MPDOutputControls: View {
+    let client: MPDClient
+    @ObservedObject var presentation: MPDOutputPresentation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Audio Outputs").font(.headline)
+                Spacer()
+                Button {
+                    update()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("Refresh audio outputs")
+                .disabled(presentation.busy)
+            }
+            if let error = presentation.error {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+            }
+            if presentation.outputs.isEmpty, presentation.error == nil {
+                Text(presentation.busy ? "Loading outputs…" : "No audio outputs reported.").foregroundStyle(.secondary)
+            }
+            if !presentation.outputs.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(presentation.outputs) { output in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Toggle(output.name, isOn: Binding(
+                                    get: { output.enabled },
+                                    set: { update("\($0 ? "enableoutput" : "disableoutput") \(output.id)") }
+                                ))
+                                if let volumeCommand = output.volumeCommand {
+                                    volumeSlider(for: output, command: volumeCommand)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: min(300, CGFloat(presentation.outputs.reduce(0) { $0 + ($1.volumeCommand == nil ? 30 : 60) })))
+                .disabled(presentation.busy)
+            }
+            if !presentation.outputs.isEmpty, !presentation.outputs.contains(where: { $0.volumeCommand != nil }) {
+                Text("Per-output volume is unavailable on this server.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(width: 320)
+        .task { await loadOutputs() }
+    }
+
+    private func volumeSlider(for output: MPDOutput, command: String) -> some View {
+        let currentValue = presentation.drafts[output.id] ?? output.volume
+        return HStack {
+            Slider(value: Binding(
+                get: { Double(presentation.drafts[output.id] ?? output.volume ?? 50) },
+                set: { presentation.drafts[output.id] = Int($0.rounded()) }
+            ), in: 0...100, step: 1) {
+                Text("Volume for \(output.name)")
+            } onEditingChanged: { editing in
+                if !editing, let value = presentation.drafts[output.id], value != output.volume {
+                    update("\(command) \(value)")
+                }
+            }
+            .labelsHidden()
+            .tint(Palette.accent)
+            Text(currentValue.map { "\($0)%" } ?? "—")
+                .monospacedDigit()
+                .frame(width: 42, alignment: .trailing)
+                .help(currentValue == nil ? "The current volume is unavailable." : "Output volume")
+        }
+    }
+
+    private func update(_ command: String? = nil) {
+        guard !presentation.busy else { return }
+        presentation.busy = true
+        Task { await loadOutputs(command) }
+    }
+
+    private func loadOutputs(_ command: String? = nil) async {
+        presentation.busy = true
+        defer {
+            presentation.drafts = [:]
+            presentation.busy = false
+        }
+        presentation.error = nil
+        do {
+            if let command { _ = try await client.request(command) }
+            let latest = try await client.outputs()
+            guard !Task.isCancelled else { return }
+            presentation.outputs = latest
+        } catch {
+            guard !Task.isCancelled else { return }
+            presentation.error = error.localizedDescription
+        }
     }
 }
 
@@ -532,20 +679,35 @@ private struct SongResultRow: View {
 private struct AboutView: View {
     @ObservedObject var store: PlayerStore
     @Environment(\.dismiss) private var dismiss
+
+    private var versionLabel: String {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+            return "Development build"
+        }
+        return "Version \(version)"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Image(systemName: "play.square.fill").font(.system(size: 38)).foregroundStyle(Palette.accent)
                 VStack(alignment: .leading) {
                     Text("MMM-UI · Martins MacOS Music UI").font(.system(size: 23, weight: .bold))
-                    Text("Version 0.2.0").foregroundStyle(Palette.accent)
+                    Text(versionLabel).foregroundStyle(Palette.accent)
                 }
             }
-            Text("A native Swift sibling of A-mpd, descended from the ympd web player and ashuffle. Built with OpenAI Codex.")
-            Text(store.isLocal
-                 ? "MMM-UI plays local audio files from your chosen folder tree, fills the queue randomly, and supports macOS media keys."
-                 : "MMM-UI controls MPD directly, fills the queue from MPD's library, and supports macOS media keys.")
-                .padding(12).background(Palette.row, in: RoundedRectangle(cornerRadius: 9))
+            Text("A native macOS app built with Swift and SwiftUI, with macOS media key support. Inspired by A-mpd, ympd and ashuffle, and developed with OpenAI Codex.")
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 9) {
+                feature("Local music", icon: "folder", description: "Play and browse music in a folder and its subfolders.")
+                feature("MPD and OwnTone", icon: "server.rack", description: "Control playback and the queue, switch between recent servers, or listen to their streams on this Mac.")
+                feature("Audio outputs", icon: "speaker.wave.2", description: "Enable and disable individual outputs. Read and adjust their volume on supported servers.")
+                feature("Infinite shuffle", icon: "shuffle", description: "Keep the queue topped up to your chosen size with random tracks from the active library.")
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.row, in: RoundedRectangle(cornerRadius: 9))
             VStack(alignment: .leading, spacing: 3) {
                 Text(store.isLocal ? "LOCAL LIBRARY" : "MPD STATISTICS")
                     .font(.system(size: 11, weight: .bold)).foregroundStyle(Palette.accent)
@@ -563,13 +725,27 @@ private struct AboutView: View {
             .font(.system(size: 11)).padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.panel, in: RoundedRectangle(cornerRadius: 9))
-            Spacer()
             HStack { Spacer(); ActionButton(title: "Close", accent: true) { dismiss() } }
         }
         .padding(24)
-        .frame(width: 540, height: 445)
+        .frame(width: 560)
         .background(Palette.background)
         .foregroundStyle(Palette.text)
         .preferredColorScheme(.dark)
+    }
+
+    private func feature(_ title: String, icon: String, description: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: icon)
+                .foregroundStyle(Palette.accent)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.semibold)
+                Text(description).foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 12))
     }
 }

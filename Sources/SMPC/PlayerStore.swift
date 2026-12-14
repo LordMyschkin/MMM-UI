@@ -7,6 +7,10 @@ enum Page: String, CaseIterable {
     case queue = "Queue", library = "Library", search = "Search"
 }
 
+enum MPDFolderAction {
+    case playNow, next, append
+}
+
 @MainActor final class PlayerStore: ObservableObject {
     static let shared = PlayerStore()
 
@@ -27,6 +31,7 @@ enum Page: String, CaseIterable {
     @Published var menuBarMode = false
     @Published var statistics: MPDStatistics?
     @Published var isFilling = false
+    @Published private(set) var isAddingMPDFolder = false
     @Published var streamReachable = false
     @Published var seekDraft = 0.0
     @Published var volumeDraft = 0.0
@@ -61,6 +66,8 @@ enum Page: String, CaseIterable {
     private func client() -> MPDClient {
         MPDClient(host: settings.host, port: settings.port, password: password)
     }
+
+    var outputClient: MPDClient? { isLocal ? nil : client() }
 
     func start() {
         guard worker == nil else { return }
@@ -408,6 +415,56 @@ enum Page: String, CaseIterable {
     func addFolder(_ path: String, afterCurrent: Bool = false) {
         guard isLocal else { return }
         local.addFolder(path, afterCurrent: afterCurrent)
+    }
+
+    func addMPDFolder(_ path: String, action: MPDFolderAction) {
+        guard !isLocal, !path.isEmpty, !isAddingMPDFolder else { return }
+        let mpd = client()
+        isAddingMPDFolder = true
+        message = "Reading folder…"
+        Task {
+            defer { isAddingMPDFolder = false }
+            var addingTracks = false
+            do {
+                let files = try await mpd.folderTracks(path)
+                guard isCurrent(mpd) else { return }
+                guard !files.isEmpty else {
+                    message = "This folder contains no playable tracks."
+                    return
+                }
+                var insertionPosition: Int?
+                if action != .append {
+                    let latest = try await mpd.status()
+                    if latest.songPosition >= 0 { insertionPosition = latest.songPosition + 1 }
+                }
+                var firstID: Int?
+                let batchSize = 64
+                for start in stride(from: 0, to: files.count, by: batchSize) {
+                    guard isCurrent(mpd) else { return }
+                    addingTracks = true
+                    let end = min(start + batchSize, files.count)
+                    let ids = try await mpd.enqueueTracks(files[start..<end], at: insertionPosition.map { $0 + start })
+                    if start == 0 { firstID = ids.first }
+                }
+                guard isCurrent(mpd) else { return }
+                if action == .playNow {
+                    guard let firstID else { throw MPDError(message: "MPD did not return a queue ID for the first track.") }
+                    mpdStream.stop()
+                    _ = try await mpd.request("playid \(firstID)")
+                }
+                guard isCurrent(mpd) else { return }
+                await refresh()
+                guard isCurrent(mpd) else { return }
+                message = "Added \(files.count.formatted()) tracks from \((path as NSString).lastPathComponent)"
+            } catch {
+                guard isCurrent(mpd) else { return }
+                if addingTracks { await refresh() }
+                guard isCurrent(mpd) else { return }
+                message = addingTracks
+                    ? "The folder may have been partly queued. \(error.localizedDescription)"
+                    : error.localizedDescription
+            }
+        }
     }
     func addNext(_ song: Song) {
         if isLocal { _ = local.add(song, afterCurrent: true); message = "Queued next: \(song.displayTitle)"; return }

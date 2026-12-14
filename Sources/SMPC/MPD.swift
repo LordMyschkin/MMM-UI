@@ -85,7 +85,15 @@ struct MPDError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-struct MPDClient: Sendable {
+struct MPDOutput: Identifiable, Sendable {
+    let id: UInt32
+    let name: String
+    let enabled: Bool
+    let volume: Int?
+    let volumeCommand: String?
+}
+
+struct MPDClient: Hashable, Sendable {
     let host: String
     let port: Int
     let password: String
@@ -97,6 +105,75 @@ struct MPDClient: Sendable {
     func status() async throws -> MPDStatus { MPDStatus(Self.fields(try await request("status"))) }
     func currentSong() async throws -> Song? { Self.songs(try await request("currentsong")).first }
     func queue() async throws -> [Song] { Self.songs(try await request("playlistinfo")) }
+    func outputs() async throws -> [MPDOutput] {
+        async let commandResponse = request("commands")
+        let lines = try await request("outputs")
+        let commands = Set((try? await commandResponse) ?? [])
+        let outputs = Self.parseOutputs(lines, commands: commands)
+        guard commands.contains("command: outputvolume"),
+              outputs.contains(where: { $0.volumeCommand != nil && $0.volume == nil }) else { return outputs }
+        return await readOwnToneVolumes(for: outputs)
+    }
+
+    private struct OwnToneOutputs: Decodable {
+        struct Output: Decodable {
+            let name: String
+            let volume: Int?
+        }
+        let outputs: [Output]
+    }
+
+    private func readOwnToneVolumes(for outputs: [MPDOutput]) async -> [MPDOutput] {
+        var endpoint = URLComponents()
+        endpoint.scheme = "http"
+        endpoint.host = host
+        endpoint.port = 3689
+        endpoint.path = "/api/outputs"
+        guard let url = endpoint.url else { return outputs }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let speakers = try? JSONDecoder().decode(OwnToneOutputs.self, from: data) else { return outputs }
+
+        // OwnTone uses different IDs for speakers in MPD and HTTP. Match unique names.
+        let mpdByName = Dictionary(grouping: outputs, by: \.name)
+        let speakersByName = Dictionary(grouping: speakers.outputs, by: \.name)
+        return outputs.map { output in
+            guard output.volume == nil, output.volumeCommand != nil,
+                  mpdByName[output.name]?.count == 1,
+                  let matching = speakersByName[output.name], matching.count == 1,
+                  let volume = matching[0].volume, (0...100).contains(volume) else { return output }
+            return MPDOutput(id: output.id, name: output.name, enabled: output.enabled,
+                             volume: volume, volumeCommand: output.volumeCommand)
+        }
+    }
+
+    static func parseOutputs(_ lines: [String], commands: Set<String>) -> [MPDOutput] {
+        var records: [[String]] = []
+        for line in lines {
+            if line.hasPrefix("outputid: ") { records.append([]) }
+            if !records.isEmpty { records[records.count - 1].append(line) }
+        }
+        return records.compactMap { record in
+            let values = fields(record)
+            guard let id = values["outputid"].flatMap(UInt32.init),
+                  let name = values["outputname"],
+                  let enabled = values["outputenabled"], enabled == "0" || enabled == "1" else { return nil }
+            let attribute = record.first { $0.hasPrefix("attribute: volume=") }
+            let rawVolume = attribute.map { String($0.dropFirst("attribute: volume=".count)) }
+                ?? values["outputvolume"] ?? values["volume"]
+            let volume = rawVolume.flatMap(Int.init).flatMap { (0...100).contains($0) ? $0 : nil }
+            let command: String?
+            if commands.contains("command: outputvolume"), values["plugin"] != "httpd" {
+                command = "outputvolume \(id)"
+            } else if attribute != nil, volume != nil, commands.contains("command: outputset") {
+                command = "outputset \(id) volume"
+            } else {
+                command = nil
+            }
+            return MPDOutput(id: id, name: name, enabled: enabled == "1", volume: volume, volumeCommand: command)
+        }
+    }
     func statistics() async throws -> MPDStatistics { MPDStatistics(Self.fields(try await request("stats"))) }
     func libraryCount() async throws -> Int {
         Int(Self.fields(try await request("searchcount \"(file != '')\""))["songs"] ?? "") ?? 0
@@ -110,6 +187,27 @@ struct MPDClient: Sendable {
     }
     func browse(_ path: String) async throws -> [LibraryEntry] {
         Self.entries(try await request(path.isEmpty ? "lsinfo" : "lsinfo \(Self.quote(path))"))
+    }
+
+    func folderTracks(_ path: String) async throws -> [String] {
+        let response = try await request("listall \(Self.quote(path))")
+        return response.compactMap { line in
+            guard line.hasPrefix("file: ") else { return nil }
+            return String(line.dropFirst("file: ".count))
+        }
+    }
+
+    func enqueueTracks(_ files: ArraySlice<String>, at position: Int?) async throws -> [Int] {
+        let additions = files.enumerated().map { offset, file in
+            let destination = position.map { " \($0 + offset)" } ?? ""
+            return "addid \(Self.quote(file))\(destination)"
+        }
+        let command = (["command_list_ok_begin"] + additions + ["command_list_end"]).joined(separator: "\n")
+        let response = try await request(command)
+        return response.compactMap { line in
+            guard line.lowercased().hasPrefix("id: ") else { return nil }
+            return Int(line.dropFirst("id: ".count))
+        }
     }
 
     private func requestSync(_ command: String) throws -> [String] {
