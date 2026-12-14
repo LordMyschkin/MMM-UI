@@ -25,6 +25,8 @@ The app allows a user-selected plain HTTP stream when needed. The MPD server mus
 
 ## Build
 
+In MPD mode, open a folder's overflow menu for **Play Now**, **Queue Next** or **Add to End**. **Audio Outputs** at the bottom of the screen lists the server's output switches and volume sliders where available.
+
 Import this directory into Android Studio with JDK 17 and Android SDK 35. Alternatively, with Gradle 8.13 installed, run `gradle -p android :app:assembleDebug` from the repository root. The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions also builds a debug APK on changes to this directory. The debug APK is for testing; no Play Store signing key or release bundle is included.
 
 Use [PLAN.md](PLAN.md) for runtime verification and remaining desktop parity. Choose a host reachable from the phone; `127.0.0.1` refers to the phone itself. The stream URL may use a different host and port from the MPD command connection.

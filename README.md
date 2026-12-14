@@ -6,6 +6,8 @@ The native Qt version for Arch Linux is in [linux/](linux/README.md).
 The [standalone Windows x64 app](windows-standalone/README.md) uses Win32 and Windows Media Foundation.
 The Android 15 version is a separate [android/ subproject](android/README.md) with its own app module and APK build.
 
+Prebuilt Windows x64, Android and Arch Linux packages are attached to the [tagged releases](https://github.com/LordMyschkin/MMM-UI/releases). In all four apps, MPD library folders can be played immediately, queued next or appended. Audio output switches and per-output volume are available in MPD mode where the server supports them.
+
 ## macOS screenshots
 
 The queue and Now Playing view, including track metadata and playback controls.

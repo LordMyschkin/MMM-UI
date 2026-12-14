@@ -33,6 +33,39 @@ class MpdClient(
     private val port: Int,
     private val password: String = ""
 ) {
+    suspend fun outputs(): List<MpdOutput> {
+        val lines = request("outputs")
+        val commands = runCatching { request("commands").toSet() }.getOrDefault(emptySet())
+        val ownTone = "command: outputvolume" in commands
+        val records = mutableListOf<MutableList<String>>()
+        for (line in lines) {
+            if (line.startsWith("outputid: ")) records.add(mutableListOf())
+            records.lastOrNull()?.add(line)
+        }
+        val outputs = records.mapNotNull { record ->
+            val values = fields(record)
+            val id = values["outputid"]?.toLongOrNull() ?: return@mapNotNull null
+            val name = values["outputname"] ?: return@mapNotNull null
+            val attribute = record.firstOrNull { it.startsWith("attribute: volume=") }
+            val volume = (attribute?.substringAfter("=") ?: values["outputvolume"] ?: values["volume"])
+                ?.toIntOrNull()?.takeIf { it in 0..100 }
+            val command = when {
+                ownTone && values["plugin"] != "httpd" -> "outputvolume $id"
+                attribute != null && volume != null && "command: outputset" in commands -> "outputset $id volume"
+                else -> null
+            }
+            MpdOutput(id, name, values["outputenabled"] == "1", volume, command)
+        }
+        if (!ownTone || outputs.none { it.volume == null && it.volumeCommand != null }) return outputs
+        val fallback = ownToneOutputVolumes(host)
+        val names = outputs.groupingBy { it.name }.eachCount()
+        return outputs.map {
+            if (it.volume == null && it.volumeCommand != null && names[it.name] == 1) {
+                it.copy(volume = fallback[it.name])
+            } else it
+        }
+    }
+
     suspend fun request(command: String): List<String> = withContext(Dispatchers.IO) {
         Socket().use { socket ->
             socket.connect(InetSocketAddress(host, port), 5000)

@@ -73,6 +73,7 @@ void App::rememberServer() {
 }
 
 void App::useServer(const Server& server) {
+    outputsOpen_ = outputsLoading_ = false;
     auto entry = server;
     const auto old = Server{endpoint_.host, endpoint_.port, streamUrl_}.label();
     sessionPasswords_[old] = endpoint_.password;
@@ -104,6 +105,7 @@ void App::useServer(const Server& server) {
 
 void App::switchSource(bool local) {
     if (localMode_ == local) return;
+    outputsOpen_ = outputsLoading_ = false;
     if (localMode_) {
         localStatus_ = status_;
         localStatus_.state = "stop";
@@ -318,14 +320,97 @@ void App::moveTrack(int id, int position) {
     redraw();
 }
 
-void App::addFolder(int row) {
+void App::folderMenu(int row, POINT point) {
+    if (row >= 0 && (row >= static_cast<int>(items_.size()) || !items_[row].folder)) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, 1, L"Sofort spielen");
+    AppendMenuW(menu, MF_STRING, 2, L"Als Nächstes einreihen");
+    AppendMenuW(menu, MF_STRING, 3, L"Am Ende einreihen");
+    const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window_, nullptr);
+    DestroyMenu(menu);
+    if (selected) addFolder(row, selected == 1 ? 2 : selected == 2 ? 1 : 0);
+}
+
+void App::requestOutputs(std::string value) {
+    if (localMode_ || outputsLoading_) return;
+    outputsLoading_ = true;
+    const auto host = wide(endpoint_.host);
+    enqueue([host, value = std::move(value)](mpd::Connection& client, Response& response) {
+        response.outputs.emplace();
+        if (!value.empty()) client.request(value);
+        response.outputs = mpd::outputs(client, host);
+    });
+}
+
+void App::outputLayout(float width, float height) {
+    hits_.clear();
+    const float x = width - 329, top = std::max(34.0f, height - 443);
+    surface(box(x, top, 314, height - top - 69), Panel, 10, Border);
+    text(L"Audioausgänge", box(x + 13, top + 8, 205, 26), 15, Accent, true);
+    button(L"Schließen", box(x + 225, top + 9, 77, 25), Action::Outputs);
+    if (outputsLoading_) text(L"Ausgänge werden geladen …", box(x + 13, top + 42, 285, 23), 12, Muted);
+    else if (outputs_.empty()) text(L"Keine Audioausgänge verfügbar", box(x + 13, top + 42, 285, 23), 12, Muted);
+    const int pageSize = std::max(1, static_cast<int>((height - top - 155) / 50));
+    const int pages = std::max(1, (static_cast<int>(outputs_.size()) + pageSize - 1) / pageSize);
+    outputPage_ = std::clamp(outputPage_, 0, pages - 1);
+    float y = top + 72;
+    if (!outputsLoading_) for (int i = outputPage_ * pageSize;
+        i < (outputPage_ + 1) * pageSize && i < static_cast<int>(outputs_.size()); ++i, y += 50) {
+        const auto& row = outputs_[i];
+        button(wide(row.name), box(x + 13, y, 222, 23), Action::OutputToggle, row.enabled, i);
+        text(row.enabled ? L"An" : L"Aus", box(x + 244, y, 54, 23), 12, Muted, false, true);
+        if (!row.command.empty()) {
+            bar(box(x + 16, y + 26, 219, 17), row.volume < 0 ? 0.5 : row.volume / 100.0,
+                Action::OutputVolume, true, i);
+            int level = slider_ && slider_->action == Action::OutputVolume && slider_->value == i
+                ? std::lround(100 * sliderValue_) : row.volume;
+            text(level < 0 ? L"–" : std::to_wstring(level) + L" %", box(x + 244, y + 23, 55, 22), 11, Muted, false, true);
+        }
+    }
+    if (pages > 1 && !outputsLoading_) {
+        if (outputPage_ > 0) button(L"‹", box(x + 13, height - 104, 35, 25), Action::OutputPage, false, -1);
+        if (outputPage_ + 1 < pages) button(L"›", box(x + 266, height - 104, 35, 25), Action::OutputPage, false, 1);
+    }
+}
+
+void App::addFolder(int row, int placement) {
     if (view_ != View::Library) return;
     if (row >= 0 && (row >= static_cast<int>(items_.size()) || !items_[row].folder)) return;
     auto path = row < 0 ? folder_ : items_[row].track.path;
     if (!localMode_) {
         if (!connected_) return;
-        enqueue([path](mpd::Connection& client, Response& response) {
-            client.request("add " + mpd::quote(path.empty() ? "/" : path));
+        enqueue([path, placement](mpd::Connection& client, Response& response) {
+            const auto files = mpd::tracks(client.request(path.empty() ? "listall" : "listall " + mpd::quote(path)));
+            if (files.empty()) { response.notice = L"Keine Titel im Ordner"; return; }
+            int position = -1;
+            if (placement) for (const auto& line : client.request("status")) {
+                const auto [key,value] = mpd::field(line);
+                if (key == "song") { const int current = mpd::number(value, -1); if (current >= 0) position = current + 1; }
+            }
+            int firstId = -1;
+            try {
+                for (size_t offset = 0; offset < files.size(); offset += 64) {
+                    std::string batch = "command_list_ok_begin\n";
+                    for (size_t index = offset; index < std::min(files.size(), offset + 64); ++index) {
+                        batch += "addid " + mpd::quote(files[index].path);
+                        if (position >= 0) batch += " " + std::to_string(position + index);
+                        batch += '\n';
+                    }
+                    auto result = client.request(batch + "command_list_end");
+                    if (offset == 0) for (const auto& line : result) {
+                        auto [key,value] = mpd::field(line);
+                        if (key == "Id" || key == "id") { firstId = mpd::number(value, -1); break; }
+                    }
+                }
+                if (placement == 2) {
+                    if (firstId < 0) throw std::runtime_error("No queue ID returned");
+                    client.request("playid " + std::to_string(firstId));
+                }
+            } catch (const std::runtime_error& error) {
+                response.notice = L"Ordner möglicherweise nur teilweise eingereiht: " + wide(error.what());
+                return;
+            }
             response.notice = L"Ordner zur Warteschlange hinzugefügt";
         });
         return;

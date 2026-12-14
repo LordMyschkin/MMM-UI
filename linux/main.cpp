@@ -8,6 +8,7 @@
 #include <taglib/audioproperties.h>
 #include <taglib/tfile.h>
 #include <taglib/tpropertymap.h>
+#include <algorithm>
 #include <memory>
 
 struct Track {
@@ -233,7 +234,7 @@ private:
     QWidget *central; QStackedWidget *pages; QueueTable *queueTable;
     QTableWidget *libraryTable,*searchTable;
     QLabel *modeLabel,*titleLabel,*subtitleLabel,*composerLabel,*pathLabel,*timeLabel,*queueCount,*statusLabel,*libraryHeader;
-    QPushButton *playButton,*streamButton,*fillButton,*autoButton;
+    QPushButton *playButton,*streamButton,*fillButton,*autoButton,*outputsButton;
     QCheckBox *randomCheck,*repeatCheck,*consumeCheck;
     QSlider *progress,*volume;
     QLineEdit *searchEdit;
@@ -328,7 +329,11 @@ private:
         connect(randomCheck,&QCheckBox::toggled,this,[this](bool on){randomPlay=on; if(mode=="mpd")mpd.command(QString("random %1").arg(on?1:0));saveSettings();});
         connect(repeatCheck,&QCheckBox::toggled,this,[this](bool on){repeat=on; if(mode=="mpd")mpd.command(QString("repeat %1").arg(on?1:0));saveSettings();});
         connect(consumeCheck,&QCheckBox::toggled,this,[this](bool on){consume=on; if(mode=="mpd")mpd.command(QString("consume %1").arg(on?1:0));saveSettings();});
-        s->addStretch(); auto *settingsButton=new QPushButton("Settings…");
+        s->addStretch();
+        outputsButton=new QPushButton("Audio Outputs ▾");
+        connect(outputsButton,&QPushButton::clicked,this,[this]{showOutputs();});
+        s->addWidget(outputsButton);
+        auto *settingsButton=new QPushButton("Settings…");
         connect(settingsButton,&QPushButton::clicked,this,[this]{ showSettings(); }); s->addWidget(settingsButton);
         content->addWidget(side); root->addLayout(content,1);
         statusLabel=new QLabel("Ready"); statusLabel->setObjectName("muted"); root->addWidget(statusLabel);
@@ -393,8 +398,8 @@ private:
         play->addAction("Stop",this,&MainWindow::stopPlayback);
         auto *help=menuBar()->addMenu("Help");
         help->addAction("About MMM-UI Linux",this,[this]{ QMessageBox::about(this,"About MMM-UI Linux",
-            "MMM-UI Linux · native Qt/Xfce edition\n\nInspired by A-mpd and the SwiftUI MMM-UI player. "
-            "Local playback, MPD client, random queue filling, tray and media controls."); });
+            "MMM-UI Linux 0.1.0-11 · native Qt music player\n\nLocal folders, MPD and OwnTone, individual audio outputs, "
+            "recursive folder queueing, infinite shuffle, tray and media controls."); });
     }
     void connectSignals() {
         connect(queueTable,&QueueTable::cellDoubleClicked,this,[this](int row,int){playRow(row);});
@@ -428,7 +433,15 @@ private:
         connect(searchTable,&QTableWidget::cellDoubleClicked,this,[this](int row,int){addTrack(results.value(row),true);});
         connect(libraryTable,&QWidget::customContextMenuRequested,this,[this](QPoint pos){
             int row=libraryTable->rowAt(pos.y()); if(row<0) return;
-            QMenu m; m.addAction("Play next",this,[this,row]{ if(row<browserFolders.size()) addFolderToQueue(browserFolders[row],true);
+            QMenu m;
+            if(mode=="mpd" && row<browserFolders.size()) {
+                const QString folder=browserFolders[row];
+                m.addAction("Play Now",this,[this,folder]{addFolderToQueue(folder,true,true);});
+                m.addAction("Queue Next",this,[this,folder]{addFolderToQueue(folder,true);});
+                m.addAction("Add to End",this,[this,folder]{addFolderToQueue(folder);});
+                m.exec(libraryTable->viewport()->mapToGlobal(pos));return;
+            }
+            m.addAction("Play next",this,[this,row]{ if(row<browserFolders.size()) addFolderToQueue(browserFolders[row],true);
                 else addTrack(browserTracks.value(row-browserFolders.size()),true); });
             m.addAction("Add to queue",this,[this,row]{ if(row<browserFolders.size()) addFolderToQueue(browserFolders[row]);
                 else addTrack(browserTracks.value(row-browserFolders.size()),false); });
@@ -602,7 +615,113 @@ private:
         else {queue.clear();refreshMPD();}
         saveSettings(); refreshMode(); pages->setCurrentIndex(0);
     }
+    void showOutputs() {
+        if(mode!="mpd") return;
+        const QString host=mpd.host;
+        const int port=mpd.port;
+        struct Output { QString id,name,plugin,command; bool enabled=false,volumeAttribute=false; int volume=-1; };
+        QVector<Output> outputs;
+        const auto lines=mpd.command("outputs");
+        if(!mpd.error.isEmpty()) {statusLabel->setText(mpd.error);return;}
+        for(const auto &line:lines) {
+            const int separator=line.indexOf(": ");
+            if(separator<0) continue;
+            const QString key=line.left(separator).toLower(),value=line.mid(separator+2);
+            if(key=="outputid") {bool valid=false;value.toUInt(&valid);if(valid) {outputs.append(Output{});outputs.last().id=value;}continue;}
+            if(outputs.isEmpty()) continue;
+            auto &output=outputs.last();
+            if(key=="outputname") output.name=value;
+            else if(key=="plugin") output.plugin=value;
+            else if(key=="outputenabled") output.enabled=value=="1";
+            else if(key=="volume" || key=="outputvolume" || (key=="attribute" && value.startsWith("volume="))) {
+                bool valid=false;
+                const int volume=(key=="attribute"?value.mid(7):value).toInt(&valid);
+                if(valid && volume>=0 && volume<=100) {output.volume=volume;output.volumeAttribute=key=="attribute";}
+            }
+        }
+        const auto commands=mpd.command("commands");
+        const bool ownTone=commands.contains("command: outputvolume");
+        bool needFallback=false;
+        for(auto &output:outputs) {
+            if(ownTone && output.plugin!="httpd") {
+                output.command="outputvolume "+output.id;
+                needFallback|=output.volume<0;
+            } else if(output.volumeAttribute && commands.contains("command: outputset")) {
+                output.command="outputset "+output.id+" volume";
+            }
+        }
+        if(needFallback) {
+            QUrl url;url.setScheme("http");url.setHost(host);url.setPort(3689);url.setPath("/api/outputs");
+            QNetworkAccessManager network;
+            QNetworkRequest request(url);
+            request.setTransferTimeout(2500);
+            request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+            auto *reply=network.get(request);
+            QEventLoop wait;
+            connect(reply,&QNetworkReply::finished,&wait,&QEventLoop::quit);
+            QTimer::singleShot(3000,&wait,&QEventLoop::quit);
+            wait.exec(QEventLoop::ExcludeUserInputEvents);
+            if(reply->isFinished() && reply->error()==QNetworkReply::NoError) {
+                const auto data=QJsonDocument::fromJson(reply->readAll()).object().value("outputs").toArray();
+                for(auto &output:outputs) {
+                    if(output.volume>=0 || output.command.isEmpty()) continue;
+                    if(std::count_if(outputs.begin(),outputs.end(),[&](const auto &row){return row.name==output.name;})!=1) continue;
+                    int matches=0,value=-1;
+                    for(const auto &entry:data) {
+                        const auto row=entry.toObject();
+                        if(row.value("name").toString()==output.name) {++matches;value=row.value("volume").toInt(-1);}
+                    }
+                    if(matches==1 && value>=0 && value<=100) output.volume=value;
+                }
+            }
+            if(!reply->isFinished()) reply->abort();
+        }
+        if(mode!="mpd" || mpd.host!=host || mpd.port!=port) return;
+        QMenu menu(this);
+        auto *action=new QWidgetAction(&menu);
+        auto *body=new QWidget;
+        auto *form=new QVBoxLayout(body);
+        if(outputs.isEmpty()) form->addWidget(new QLabel("No audio outputs reported."));
+        for(const auto &output:outputs) {
+            auto *enabled=new QCheckBox(output.name);
+            enabled->setChecked(output.enabled);
+            form->addWidget(enabled);
+            connect(enabled,&QCheckBox::toggled,&menu,[this,enabled,output](bool on){
+                mpd.command(QString(on?"enableoutput ":"disableoutput ")+output.id);
+                if(!mpd.error.isEmpty()) {statusLabel->setText(mpd.error);QSignalBlocker block(enabled);enabled->setChecked(!on);}
+            });
+            if(output.command.isEmpty()) continue;
+            auto *row=new QHBoxLayout;
+            auto *slider=new QSlider(Qt::Horizontal);
+            auto *value=new QLabel(output.volume<0?"—":QString::number(output.volume)+"%");
+            slider->setRange(0,100);slider->setValue(output.volume<0?50:output.volume);
+            slider->setMinimumWidth(170);
+            slider->setAccessibleName("Volume for "+output.name);
+            row->addWidget(slider);row->addWidget(value);form->addLayout(row);
+            auto *commitTimer=new QTimer(slider);
+            commitTimer->setSingleShot(true);
+            auto commit=[this,slider,output]{
+                mpd.command(output.command+" "+QString::number(slider->value()));
+                if(!mpd.error.isEmpty()) statusLabel->setText(mpd.error);
+            };
+            connect(slider,&QSlider::valueChanged,value,[value,slider,commitTimer](int level){
+                value->setText(QString::number(level)+"%");
+                if(!slider->isSliderDown()) commitTimer->start(160);
+            });
+            connect(commitTimer,&QTimer::timeout,&menu,commit);
+            connect(slider,&QSlider::sliderReleased,&menu,[commitTimer,commit]{commitTimer->stop();commit();});
+        }
+        auto *scroll=new QScrollArea;
+        scroll->setWidget(body);scroll->setWidgetResizable(true);
+        scroll->setMinimumWidth(275);scroll->setFixedHeight(qBound(55,body->sizeHint().height()+4,330));
+        action->setDefaultWidget(scroll);
+        menu.addAction(action);
+        menu.exec(outputsButton->mapToGlobal(QPoint(0,0)));
+        refreshMPD();
+    }
+
     void refreshMode() {
+        outputsButton->setVisible(mode=="mpd");
         modeLabel->setText(mode=="local"?"Local Files · "+QFileInfo(musicFolder).fileName():"MPD · "+mpd.host);
         if(mode=="mpd") refreshMPD(); else {updateNow();fillLocalQueueIfNeeded();}
         updateStreamButton();
@@ -665,16 +784,52 @@ private:
         if(currentIndex>=pos) ++currentIndex;
         updateNow();
     }
-    void addFolderToQueue(const QString &folder,bool next=false) {
+    void addFolderToQueue(const QString &folder,bool next=false,bool play=false) {
+        if(mode=="mpd") {
+            QStringList files;
+            for(const auto &line:mpd.command(folder.isEmpty()?"listall":"listall "+MPD::quoted(folder))) {
+                if(line.startsWith("file: ")) files<<line.mid(6);
+            }
+            if(!mpd.error.isEmpty()) {statusLabel->setText(mpd.error);return;}
+            if(files.isEmpty()) {statusLabel->setText("No tracks in folder");return;}
+            int position=-1;
+            if(next || play) {
+                auto values=MPD::fields(mpd.command("status"));
+                if(!mpd.error.isEmpty()) {statusLabel->setText(mpd.error);return;}
+                int current=values.value("song","-1").toInt();
+                if(current>=0) position=current+1;
+            }
+            QString first;
+            for(qsizetype offset=0;offset<files.size();offset+=64) {
+                QStringList batch{"command_list_ok_begin"};
+                for(qsizetype i=offset;i<qMin(offset+64,files.size());++i) {
+                    batch<<"addid "+MPD::quoted(files[i])+(position>=0?" "+QString::number(position+i):"");
+                }
+                batch<<"command_list_end";
+                const auto response=mpd.command(batch.join('\n'));
+                if(!mpd.error.isEmpty()) {
+                    const QString error=mpd.error;
+                    refreshMPD();statusLabel->setText("Folder may be partly queued: "+error);return;
+                }
+                if(offset==0) for(const auto &line:response) {
+                    if(line.startsWith("id: ",Qt::CaseInsensitive)) {first=line.mid(4);break;}
+                }
+            }
+            if(play) {
+                bool valid=false;
+                const auto id=first.toUInt(&valid);
+                if(!valid) {refreshMPD();statusLabel->setText("No queue ID returned");return;}
+                stopStream();mpd.command("playid "+QString::number(id));
+                if(!mpd.error.isEmpty()) {const QString error=mpd.error;refreshMPD();statusLabel->setText(error);return;}
+            }
+            refreshMPD();statusLabel->setText(QString("Added %1 tracks").arg(files.size()));return;
+        }
         QVector<Track> list;
-        if(mode=="local") {for(const auto &t:library) if(t.path.startsWith(folder.endsWith('/')?folder:folder+'/')) list.append(t);}
-        else list=MPD::tracks(mpd.command("listallinfo "+MPD::quoted(folder)));
+        for(const auto &t:library) if(t.path.startsWith(folder.endsWith('/')?folder:folder+'/')) list.append(t);
         if(list.isEmpty()) {statusLabel->setText("No tracks in folder");return;}
         int pos=next?qMax(0,currentIndex+1):queue.size();
-        if(mode=="mpd") {
-            for(const auto &t:list) mpd.command("addid "+MPD::quoted(t.path)+" "+QString::number(pos++));
-            refreshMPD();
-        } else {for(const auto &t:list) queue.insert(pos++,t);updateNow();}
+        for(const auto &t:list) queue.insert(pos++,t);
+        updateNow();
         statusLabel->setText(QString("Added %1 tracks").arg(list.size()));
     }
     void refreshMPD() {

@@ -384,6 +384,10 @@ class PlayerState(private val context: Context) {
     }
 
     fun add(item: Track, next: Boolean = false) {
+        if (mode == "mpd" && item.directory) {
+            addMpdFolder(item.uri, next)
+            return
+        }
         if (mode == "local") scope.launch {
             val songs = withContext(Dispatchers.IO) {
                 if (item.directory) walk(folderRefs[item.uri]).map(::localTrack)
@@ -399,20 +403,59 @@ class PlayerState(private val context: Context) {
             try {
                 val mpd = client()
                 val position = if (next && mpdStatus.position >= 0) " ${mpdStatus.position + 1}" else ""
-                if (item.directory) {
-                    val paths = mpd.request("listall ${MpdClient.quote(item.uri)}")
-                        .filter { it.startsWith("file: ") }.map { it.removePrefix("file: ") }
-                    for ((offset, path) in paths.withIndex()) {
-                        mpd.request("addid ${MpdClient.quote(path)}" + if (position.isNotEmpty()) " ${mpdStatus.position + 1 + offset}" else "")
-                    }
-                    message = "Added ${paths.size} tracks"
-                } else {
-                    mpd.request("addid ${MpdClient.quote(item.uri)}$position")
-                    message = "Added ${item.title}"
-                }
+                mpd.request("addid ${MpdClient.quote(item.uri)}$position")
+                message = "Added ${item.title}"
                 refreshMpd()
             } catch (error: Exception) { message = "Queue: ${error.message}" }
         }
+    }
+
+    fun addMpdFolder(path: String, next: Boolean, play: Boolean = false) {
+        if (mode != "mpd" || path.isBlank() || addingMpdFolder) return
+        val mpd = client()
+        val endpoint = host.trim() to port
+        addingMpdFolder = true
+        scope.launch {
+            var writing = false
+            try {
+                val files = mpd.request("listall ${MpdClient.quote(path)}")
+                    .filter { it.startsWith("file: ") }.map { it.removePrefix("file: ") }
+                if (files.isEmpty()) { message = "No tracks in this folder"; return@launch }
+                val position = if (next || play) mpd.status().position.takeIf { it >= 0 }?.plus(1) else null
+                var firstId: Long? = null
+                for ((batch, tracks) in files.chunked(64).withIndex()) {
+                    if (mode != "mpd" || endpoint != (host.trim() to port)) return@launch
+                    writing = true
+                    val commands = tracks.mapIndexed { index, file ->
+                        val destination = position?.let { " ${it + batch * 64 + index}" }.orEmpty()
+                        "addid ${MpdClient.quote(file)}$destination"
+                    }
+                    val result = mpd.request((listOf("command_list_ok_begin") + commands + "command_list_end").joinToString("\n"))
+                    if (batch == 0) firstId = MpdClient.fields(result.takeWhile { it != "list_OK" })["id"]?.toLongOrNull()
+                }
+                if (mode != "mpd" || endpoint != (host.trim() to port)) return@launch
+                if (play) {
+                    stopStream()
+                    mpd.request("playid ${firstId ?: error("No queue ID returned")}")
+                }
+                message = "Added ${files.size} tracks"
+                refreshMpd()
+            } catch (error: Exception) {
+                if (mode == "mpd" && endpoint == (host.trim() to port)) {
+                    if (writing) refreshMpd()
+                    message = (if (writing) "Folder may be partly queued: " else "Queue: ") + error.message
+                }
+            } finally { addingMpdFolder = false }
+        }
+    }
+
+    private var addingMpdFolder = false
+
+    suspend fun audioOutputs(command: String? = null): List<MpdOutput> {
+        check(mode == "mpd")
+        val mpd = client()
+        if (command != null) mpd.request(command)
+        return mpd.outputs()
     }
 
     fun play(index: Int) {

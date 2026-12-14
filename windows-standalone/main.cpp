@@ -1,6 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "mpd.hpp"
+#include "outputs.hpp"
 #include "preferences.hpp"
 #include <cstring>
 #include "local_audio.hpp"
@@ -114,6 +115,7 @@ struct Response {
     std::vector<BrowseItem> items;
     unsigned viewRequest = 0;
     std::wstring notice;
+    std::optional<std::vector<mpd::Output>> outputs;
     bool connected = false, close = false;
 };
 
@@ -209,7 +211,8 @@ enum class Action {
     Server, Previous, Stop, Toggle, Next, Seek, Volume, Random, Repeat, Consume,
     Queue, Library, Search, Parent, Find, PlayRow, DeleteRow, OpenRow, AddRow, AddFolder, Clear, Fill, SelectRow,
     AddNext, AddPlay, Settings, CloseSettings, SaveSettings, Recent, UseRecent, LocalMode, MpdMode,
-    ChooseFolder, Rescan, AutoFill, ShowPath, Banner, AskPause, UpdateDb, CheckDb, Stream, ScrollSettings, ScrollList
+    ChooseFolder, Rescan, AutoFill, ShowPath, Banner, AskPause, UpdateDb, CheckDb, Stream, ScrollSettings, ScrollList,
+    About, Outputs, OutputToggle, OutputVolume, OutputPage
 };
 
 struct Hit { Rect bounds; Action action; int value = 0; };
@@ -269,7 +272,13 @@ private:
     void fillLocal(int target, bool automatic);
     void fillRemote(int target, bool automatic);
     void addResult(int row, Action action);
-    void addFolder(int row);
+    void addFolder(int row, int placement = 0);
+    void folderMenu(int row, POINT screenPoint);
+    void requestOutputs(std::string command = {});
+    void outputLayout(float width, float height);
+    std::vector<mpd::Output> outputs_;
+    bool outputsOpen_ = false, outputsLoading_ = false;
+    int outputPage_ = 0;
     void pollFolderAdd();
     std::future<std::vector<mpd::Track>> folderAdd_;
     std::atomic<unsigned> folderAddRevision_{0};
@@ -323,7 +332,7 @@ private:
     void transportIcon(std::wstring_view symbol, Rect rect, unsigned color);
     void button(std::wstring_view label, Rect rect, Action action, bool active = false, int value = 0);
     void toggle(std::wstring_view label, float x, float y, float width, bool on, Action action);
-    void bar(Rect rect, double value, Action action, bool enabled);
+    void bar(Rect rect, double value, Action action, bool enabled, int slot = 0);
     void sliderCommit(const Hit& hit, float value);
     void enqueue(Job::Action action = {}) { worker_->push({endpoint_, generation_, std::move(action)}); }
     void command(std::string command);
@@ -488,8 +497,8 @@ void App::toggle(std::wstring_view label, float x, float y, float width, bool on
     if (connected_) hits_.push_back({box(x, y, width, 21), action});
 }
 
-void App::bar(Rect rect, double value, Action action, bool enabled) {
-    if (slider_ && slider_->action == action) value = sliderValue_;
+void App::bar(Rect rect, double value, Action action, bool enabled, int slot) {
+    if (slider_ && slider_->action == action && slider_->value == slot) value = sliderValue_;
     float length = rect.right - rect.left;
     float filled = static_cast<float>(std::clamp(std::isfinite(value) ? value : 0.0, 0.0, 1.0)) * length;
     float center = (rect.top + rect.bottom) / 2;
@@ -498,7 +507,7 @@ void App::bar(Rect rect, double value, Action action, bool enabled) {
         if (filled > 0) surface(box(rect.left, center - 2, filled, 4), Accent, 2);
         brush(Accent);
         target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rect.left + filled, center), 5, 5), brush_.Get());
-        hits_.push_back({rect, action});
+        hits_.push_back({rect, action, slot});
     }
 }
 
@@ -526,6 +535,7 @@ void App::paint() {
                 layout(w, h);
                 if (settingsOpen_) settingsLayout(w, h);
                 else if (sourceMenu_) sourceLayout(w);
+                else if (outputsOpen_ && !localMode_) outputLayout(w, h);
                 if (SUCCEEDED(target_->EndDraw()))
                     BitBlt(screen, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
                 else { brush_.Reset(); target_.Reset(); }
@@ -682,6 +692,8 @@ void App::layout(float w, float h) {
     text(fill.enabled ? L"Aktiv · mindestens " + std::to_wstring(fill.target) + L" Titel" : L"Aus · in Einstellungen aktivieren",
          box(sx, 382 + topOffset, 202, 18), 11, Muted);
     button(L"Auf 200 Titel auffüllen", box(sx, 405 + topOffset, 204, 29), Action::Fill);
+    button(L"Über MMM-UI", box(sx, h - 63, 94, 29), Action::About);
+    if (!localMode_) button(L"Ausgänge ▾", box(sx + 101, h - 63, 103, 29), Action::Outputs);
 
     auto statusText = notice_.empty() ? (connected_ ? L"MPD verbunden" : L"MPD nicht verbunden") : notice_;
     text(statusText, box(15, h - 23, w - 30, 18), 11, Muted);
@@ -694,6 +706,10 @@ void App::update() {
         const auto oldState = status_.state;
         const bool wasConnected = connected_;
         connected_ = response.connected;
+        if (response.outputs) {
+            outputs_ = std::move(*response.outputs);
+            outputsLoading_ = false;
+        } else if (!response.connected) outputsLoading_ = false;
         status_ = response.connected ? std::move(response.status) : mpd::Status{};
         if (response.connected) {
             int id = view_ == View::Queue && selected_ >= 0 && selected_ < static_cast<int>(queue_.size())
@@ -877,6 +893,12 @@ void App::sliderCommit(const Hit& hit, float value) {
         redraw();
         return;
     }
+    if (hit.action == Action::OutputVolume && hit.value >= 0 && hit.value < static_cast<int>(outputs_.size())) {
+        const auto& output = outputs_[hit.value];
+        const auto level = std::lround(100 * value);
+        if (!output.command.empty() && level != output.volume) requestOutputs(output.command + " " + std::to_string(level));
+        return;
+    }
     if (hit.action == Action::Volume) command("setvol " + std::to_string(std::lround(100 * value)));
     if (hit.action == Action::Seek && status_.id >= 0 && std::isfinite(status_.duration)) {
         auto millis = std::lround(std::clamp(status_.duration, 0.0, 999999.0) * value * 1000);
@@ -895,6 +917,25 @@ void App::dragListScroll(float y) {
 
 void App::act(Hit hit, float x) {
     switch (hit.action) {
+    case Action::About:
+        MessageBoxW(window_, L"MMM-UI 0.2.3 · Native Windows-App\n\n"
+            L"Lokale Musik, MPD und OwnTone. Einzelne Audioausgänge schalten und regeln. "
+            L"Ganze Ordner einreihen und die Warteschlange mit Infinite Shuffle auffüllen.",
+            L"Über MMM-UI", MB_OK | MB_ICONINFORMATION);
+        break;
+    case Action::Outputs:
+        if (localMode_) break;
+        outputsOpen_ = !outputsOpen_;
+        ShowWindow(search_, outputsOpen_ || view_ != View::Search ? SW_HIDE : SW_SHOW);
+        if (outputsOpen_) { outputPage_ = 0; requestOutputs(); }
+        break;
+    case Action::OutputPage: outputPage_ += hit.value; break;
+    case Action::OutputToggle:
+        if (hit.value >= 0 && hit.value < static_cast<int>(outputs_.size()) && !outputsLoading_) {
+            const auto& output = outputs_[hit.value];
+            requestOutputs(std::string(output.enabled ? "disableoutput " : "enableoutput ") + output.id);
+        }
+        break;
     case Action::Server:
         sourceMenu_ = !sourceMenu_;
         ShowWindow(search_, sourceMenu_ || view_ != View::Search ? SW_HIDE : SW_SHOW);
@@ -987,6 +1028,7 @@ void App::act(Hit hit, float x) {
     case Action::Toggle: if (connected_) media(APPCOMMAND_MEDIA_PLAY_PAUSE); break;
     case Action::Next: media(APPCOMMAND_MEDIA_NEXTTRACK); break;
     case Action::Seek:
+    case Action::OutputVolume:
     case Action::Volume:
         slider_ = hit;
         sliderValue_ = std::clamp((x - hit.bounds.left) / (hit.bounds.right - hit.bounds.left), 0.0f, 1.0f);
@@ -1051,7 +1093,10 @@ void App::act(Hit hit, float x) {
             else addResult(hit.value, view_ == View::Search ? Action::AddNext : Action::AddRow);
         }
         break;
-    case Action::AddFolder: addFolder(hit.value); break;
+    case Action::AddFolder:
+        if (!localMode_) { POINT point{}; GetCursorPos(&point); folderMenu(hit.value, point); }
+        else addFolder(hit.value);
+        break;
     case Action::AddRow:
     case Action::AddNext:
     case Action::AddPlay:
@@ -1174,6 +1219,16 @@ LRESULT App::handle(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSELEAVE: trackingMouse_ = false; mouseX_ = mouseY_ = -1; redraw(); return 0;
+    case WM_RBUTTONUP: {
+        if (localMode_ || view_ != View::Library || settingsOpen_ || sourceMenu_ || outputsOpen_) return 0;
+        POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        const float x=point.x / scale(), y=point.y / scale();
+        auto item = std::find_if(hits_.begin(), hits_.end(), [&](const Hit& hit) {
+            return hit.action == Action::SelectRow && contains(hit.bounds, x, y);
+        });
+        if (item != hits_.end()) { ClientToScreen(window_, &point); folderMenu(item->value, point); }
+        return 0;
+    }
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK: {
         SetFocus(window_);
@@ -1241,6 +1296,9 @@ LRESULT App::handle(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_KEYDOWN: {
+        if (outputsOpen_ && wParam == VK_ESCAPE) {
+            act({{}, Action::Outputs}, 0); redraw(); return 0;
+        }
         if (settingsOpen_) {
             if (wParam == VK_ESCAPE) {
                 if (recentMenu_) { recentMenu_ = false; redraw(); }

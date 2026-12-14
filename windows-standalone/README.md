@@ -50,7 +50,11 @@ einer Linux-Toolchain für `x86_64-w64-mingw32`.
 
 ## Ordner zur Warteschlange hinzufügen
 
-In der Bibliothek fügt **Hinzufügen** in einer Ordnerzeile alle Titel des
+Im MPD-Modus öffnet ein Rechtsklick auf einen Ordner ein Menü mit **Sofort spielen**,
+**Als Nächstes einreihen** und **Am Ende einreihen**. Die Titelauswahl umfasst auch Unterordner.
+Über **Ausgänge** unten rechts lassen sich MPD- und OwnTone-Ausgänge schalten und, soweit vom Server unterstützt, einzeln regeln.
+
+Im lokalen Modus fügt **Hinzufügen** in einer Ordnerzeile alle Titel des
 Ordners einschließlich seiner Unterordner an. **Diesen Ordner hinzufügen**
 macht dasselbe für den gerade geöffneten Ordner. Lokale Ordner werden direkt
 angezeigt und beim Hinzufügen im Hintergrund eingelesen. Für Metadatensuche

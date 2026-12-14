@@ -1,5 +1,12 @@
 package org.lordmyschkin.mmmui
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -207,9 +214,80 @@ private fun AppScreen(state: PlayerState, pickFolder: () -> Unit) {
             "Search" -> SearchPage(state, Modifier.weight(1f))
             else -> SettingsPage(state, Modifier.weight(1f), pickFolder)
         }
-        Text(state.message, color = muted, style = MaterialTheme.typography.labelSmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(state.message, color = muted, style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            AboutButton()
+            if (state.mode == "mpd") OutputsButton(state)
+        }
     }
+}
+
+@Composable
+private fun AboutButton() {
+    var open by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+    TextButton(onClick = { open = true }) { Text("About") }
+    if (open) AlertDialog(onDismissRequest = { open = false },
+        title = { Text("MMM-UI $version") },
+        text = { Text("Native Android player for local folders, MPD and OwnTone. Control server outputs, queue whole folders, and keep the queue topped up with infinite shuffle.") },
+        confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } })
+}
+
+@Composable
+private fun OutputsButton(state: PlayerState) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(onClick = { open = true }) { Text("Audio Outputs") }
+    if (open) OutputsDialog(state) { open = false }
+}
+
+@Composable
+private fun OutputsDialog(state: PlayerState, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var rows by remember { mutableStateOf<List<MpdOutput>>(emptyList()) }
+    var busy by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    suspend fun load(command: String? = null) {
+        busy = true
+        error = null
+        try { rows = state.audioOutputs(command) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.localizedMessage }
+        finally { busy = false }
+    }
+    LaunchedEffect(Unit) { load() }
+    AlertDialog(onDismissRequest = close, title = { Text("Audio Outputs") }, text = {
+        Column {
+            if (busy) Text("Loading outputs…")
+            error?.let { Text(it) }
+            if (!busy && error == null && rows.isEmpty()) Text("No audio outputs reported.")
+            LazyColumn {
+                itemsIndexed(rows, key = { _, output -> output.id }) { _, output ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = output.enabled, enabled = !busy, onCheckedChange = { enabled ->
+                            scope.launch { load("${if (enabled) "enableoutput" else "disableoutput"} ${output.id}") }
+                        })
+                        Text(output.name)
+                    }
+                    output.volumeCommand?.let { command ->
+                        var draft by remember(output.volume, busy) { mutableStateOf(output.volume?.toFloat()) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Slider(value = draft ?: 50f, enabled = !busy, onValueChange = { draft = it },
+                                valueRange = 0f..100f, modifier = Modifier.weight(1f),
+                                onValueChangeFinished = {
+                                    draft?.toInt()?.takeIf { it != output.volume }?.let { value ->
+                                        scope.launch { load("$command $value") }
+                                    }
+                                })
+                            Text(draft?.toInt()?.let { "$it%" } ?: "—")
+                        }
+                    }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text("Close") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = { scope.launch { load() } }) { Text("Refresh") } })
 }
 
 private fun clock(seconds: Long): String = "${seconds.coerceAtLeast(0) / 60}:${(seconds.coerceAtLeast(0) % 60).toString().padStart(2, '0')}"
@@ -270,8 +348,26 @@ private fun LibraryPage(state: PlayerState, modifier: Modifier, pickFolder: () -
                             Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (item.artist.isNotBlank()) Text(item.artist, color = muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        IconButton(onClick = { state.add(item, true) }) { Icon(Icons.Filled.PlayArrow, "Play next") }
-                        IconButton(onClick = { state.add(item) }) { Icon(Icons.Filled.Add, "Add to queue") }
+                        if (item.directory && state.mode == "mpd") {
+                            var actions by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { actions = true }) { Icon(Icons.Filled.MoreVert, "Queue folder") }
+                                DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
+                                    DropdownMenuItem(text = { Text("Play Now") }, onClick = {
+                                        actions = false; state.addMpdFolder(item.uri, next = true, play = true)
+                                    })
+                                    DropdownMenuItem(text = { Text("Queue Next") }, onClick = {
+                                        actions = false; state.addMpdFolder(item.uri, next = true)
+                                    })
+                                    DropdownMenuItem(text = { Text("Add to End") }, onClick = {
+                                        actions = false; state.addMpdFolder(item.uri, next = false)
+                                    })
+                                }
+                            }
+                        } else {
+                            IconButton(onClick = { state.add(item, true) }) { Icon(Icons.Filled.PlayArrow, "Play next") }
+                            IconButton(onClick = { state.add(item) }) { Icon(Icons.Filled.Add, "Add to queue") }
+                        }
                     }
                 }
             }
