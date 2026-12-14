@@ -1,0 +1,95 @@
+name: Tagged builds
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64
+      - run: bash windows-standalone/build.sh
+        env:
+          CXX: x86_64-w64-mingw32-g++-posix
+      - run: mkdir release && cp windows-standalone/build/MMM-UI.exe release/MMM-UI-Windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: release/*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - run: |
+          SDK_MANAGER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -type f -name sdkmanager -print -quit)
+          yes | "$SDK_MANAGER" --licenses >/dev/null
+          "$SDK_MANAGER" 'platforms;android-35' 'build-tools;35.0.0'
+      - run: |
+          gradle -p android :app:assembleDebug
+          mkdir release
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/MMM-UI-Android-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: release/*
+          if-no-files-found: error
+
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir release
+          docker run --rm -v "$PWD/linux:/input:ro" -v "$PWD/release:/output" archlinux:base-devel bash -euc '
+            pacman -Syu --noconfirm --needed qt6-base qt6-multimedia qt6-multimedia-ffmpeg taglib
+            useradd -m builder
+            install -d -o builder -g builder /build
+            for file in PKGBUILD main.cpp mmm-ui-linux.pro mmm-ui-linux.desktop mmm-ui-linux.svg LICENSE; do
+              install -o builder -g builder "/input/$file" "/build/$file"
+            done
+            cd /build
+            runuser -u builder -- makepkg --noconfirm
+            cp mmm-ui-linux-*.pkg.tar.zst /output/
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-release
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, android, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: '*-release'
+          merge-multiple: true
+      - run: |
+          cd release
+          sha256sum ./*.exe ./*.apk ./*.pkg.tar.zst > SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./*
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
