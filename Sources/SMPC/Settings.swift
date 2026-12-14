@@ -89,7 +89,6 @@ struct Settings: Codable {
             ?? (source == .mpd ? oldFillTarget : 20)
         mpdStreamEnabled = try container.decodeIfPresent(Bool.self, forKey: .mpdStreamEnabled) ?? false
         mpdStreamURL = try container.decodeIfPresent(String.self, forKey: .mpdStreamURL) ?? ""
-        if mpdStreamURL.isEmpty && mpdStreamEnabled { mpdStreamURL = "http://\(host):8000/" }
         if let saved = recentMPD.first(where: { $0.id == MPDInstance(host: host, port: port).id }),
            !saved.streamURL.isEmpty {
             mpdStreamURL = saved.streamURL

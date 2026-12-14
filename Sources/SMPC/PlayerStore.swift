@@ -101,10 +101,10 @@ enum Page: String, CaseIterable {
             if connectionText != text { connectionText = text }
             return
         }
+        let mpd = client()
         do {
-            let mpd = client()
             let fresh = try await mpd.status()
-            guard !isLocal else { return }
+            guard isCurrent(mpd) else { return }
             status = fresh
             connectionText = "MPD Client · \(settings.host):\(settings.port)"
             probeStreamAvailability()
@@ -117,7 +117,7 @@ enum Page: String, CaseIterable {
             if fresh.songID != lastSongID {
                 let wasConnected = lastSongID != Int.min
                 let song = try await mpd.currentSong()
-                guard !isLocal else { return }
+                guard isCurrent(mpd) else { return }
                 currentSong = song
                 lastSongID = fresh.songID
                 if wasConnected, settings.showTrackIsland, let currentSong {
@@ -126,19 +126,23 @@ enum Page: String, CaseIterable {
             }
             if fresh.queueVersion != lastQueueVersion {
                 let latestQueue = try await mpd.queue()
-                guard !isLocal else { return }
+                guard isCurrent(mpd) else { return }
                 queue = latestQueue
                 lastQueueVersion = fresh.queueVersion
             }
             MediaControls.shared.update(song: currentSong, status: fresh)
         } catch {
-            guard !isLocal else { return }
+            guard isCurrent(mpd) else { return }
             connectionText = "MPD Client · Disconnected"
             message = error.localizedDescription
             mpdStream.stop()
             streamReachable = false
             MediaControls.shared.clearInfo()
         }
+    }
+
+    private func isCurrent(_ mpd: MPDClient) -> Bool {
+        !isLocal && settings.host == mpd.host && settings.port == mpd.port && password == mpd.password
     }
 
     func perform(_ command: String, success: String) {
@@ -212,32 +216,30 @@ enum Page: String, CaseIterable {
 
     func selectMPDClient() {
         guard isLocal else { return }
-        persistLocalQueue()
-        local.deactivate()
-        message = "Switching to MPD client…"
-        settings.source = .mpd
-        settings.rememberMPD()
-        do { try settings.save() } catch { message = error.localizedDescription }
-        status = MPDStatus([:])
-        queue = []
-        currentSong = nil
-        entries = []
-        browserPath = ""
-        lastSongID = Int.min
-        lastQueueVersion = Int.min
-        page = .queue
-        Task { await refresh(); await browse("") }
+        useMPDInstance(MPDInstance(host: settings.host, port: settings.port, streamURL: settings.mpdStreamURL))
     }
 
     func useMPDInstance(_ instance: MPDInstance) {
-        guard !isLocal else { return }
+        if isLocal {
+            persistLocalQueue()
+            local.deactivate()
+        }
         settings.rememberMPD()
         mpdStream.stop()
         if settings.host != instance.host || settings.port != instance.port { password = "" }
         settings.host = instance.host
         settings.port = instance.port
         settings.mpdStreamURL = settings.recentMPD.first(where: { $0.id == instance.id })?.streamURL ?? instance.streamURL
+        settings.source = .mpd
         streamReachable = false
+        status = MPDStatus([:])
+        queue = []
+        currentSong = nil
+        entries = []
+        searchResults = []
+        browserPath = ""
+        page = .queue
+        connectionText = "Connecting…"
         settings.rememberMPD()
         do { try settings.save() } catch { message = error.localizedDescription }
         lastSongID = Int.min
@@ -299,6 +301,8 @@ enum Page: String, CaseIterable {
                 guard !isLocal, settings.mpdStreamURL.isEmpty,
                       endpoint == "\(settings.host):\(settings.port)" else { return }
                 if await MPDStreamPlayback.isAudioStreamAvailable(candidate) {
+                    guard !isLocal, settings.mpdStreamURL.isEmpty,
+                          endpoint == "\(settings.host):\(settings.port)" else { return }
                     settings.mpdStreamURL = candidate
                     settings.rememberMPD()
                     do { try settings.save() } catch { message = error.localizedDescription }
@@ -383,7 +387,10 @@ enum Page: String, CaseIterable {
     func browse(_ path: String) async {
         if isLocal { local.browse(path); return }
         do {
-            entries = try await client().browse(path)
+            let mpd = client()
+            let result = try await mpd.browse(path)
+            guard isCurrent(mpd) else { return }
+            entries = result
             browserPath = path
         } catch { message = error.localizedDescription }
     }

@@ -77,6 +77,12 @@ private struct LocalLibraryCache: Codable, Sendable {
             libraryByFile = [:]
             scanLibrary()
         }
+        fillOnLibraryReady()
+    }
+
+    private func fillOnLibraryReady() {
+        guard let store, store.isLocal, store.settings.localAutoFill, !library.isEmpty else { return }
+        fill(to: store.settings.localFillTarget, autoStart: false)
     }
 
     func scanLibrary() {
@@ -108,6 +114,7 @@ private struct LocalLibraryCache: Codable, Sendable {
             libraryFolder = root
             store.message = "Local library: \(songs.count.formatted()) tracks"
             browse("")
+            fillOnLibraryReady()
             let cacheFile = Self.cacheFile
             Task.detached(priority: .utility) {
                 let cache = LocalLibraryCache(folder: root, songs: songs)

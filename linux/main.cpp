@@ -173,7 +173,6 @@ public:
         streamUrls=settings.value("streamUrls").toObject();
         const QString initialEndpoint=mpd.host+":"+QString::number(mpd.port);
         if(!streamUrls.contains(initialEndpoint)) {
-            if(mpdStreamUrl.isEmpty() && mpdStreamEnabled) mpdStreamUrl="http://"+mpd.host+":8000/";
             streamUrls[initialEndpoint]=mpdStreamUrl;
         } else mpdStreamUrl=streamUrls.value(initialEndpoint).toString();
         trackNotificationDuration=qBound(1,settings.value("trackNotificationDuration").toInt(3),30);
@@ -249,7 +248,20 @@ private:
         auto *modeButton=new QPushButton; modeLabel=new QLabel;
         modeButton->setObjectName("modeButton"); modeButton->setLayout(new QHBoxLayout);
         modeButton->layout()->setContentsMargins(10,2,10,2); modeButton->layout()->addWidget(modeLabel);
-        connect(modeButton,&QPushButton::clicked,this,[this]{ switchMode(mode=="local"?"mpd":"local"); });
+        auto *sourceMenu=new QMenu(modeButton);
+        modeButton->setMenu(sourceMenu);
+        connect(sourceMenu,&QMenu::aboutToShow,this,[this,sourceMenu]{
+            sourceMenu->clear();
+            sourceMenu->addAction("Local Files",this,[this]{switchMode("local");});
+            sourceMenu->addAction("MPD Client",this,[this]{switchMode("mpd");});
+            if(!recent.isEmpty()) sourceMenu->addSeparator();
+            for(int i=0;i<5 && i<recent.size();++i) {
+                const QString endpoint=recent.at(i).toString();
+                if(!endpoint.isEmpty()) {
+                    sourceMenu->addAction("MPD · "+endpoint,this,[this,endpoint]{useRecentServer(endpoint);});
+                }
+            }
+        });
         header->addWidget(modeButton); root->addLayout(header);
         auto *now=new QFrame; now->setObjectName("now"); auto *nowLayout=new QVBoxLayout(now);
         nowLayout->setContentsMargins(13,7,13,5); nowLayout->setSpacing(2);
@@ -551,6 +563,35 @@ private:
         activeStreamUrl=address;
         player->setSource(url);player->play();
     }
+    void rememberServer(const QString &endpoint) {
+        QJsonArray next{endpoint};
+        for(const auto &item:recent) {
+            if(item.toString()!=endpoint && next.size()<5) next.append(item);
+        }
+        recent=next;
+    }
+    void useRecentServer(const QString &endpoint) {
+        const int colon=endpoint.lastIndexOf(':');
+        bool validPort=false;
+        const int port=endpoint.mid(colon+1).toInt(&validPort);
+        if(colon<=0 || !validPort || port<1 || port>65535) return;
+        const QString previous=mpd.host+":"+QString::number(mpd.port);
+        streamUrls[previous]=mpdStreamUrl;
+        if(endpoint!=previous) {
+            if(mode=="mpd") stopStream();
+            mpd.host=endpoint.left(colon);
+            mpd.port=port;
+            mpd.password.clear();
+            mpdFiles.clear();
+            mpdStreamUrl=streamUrls.value(endpoint).toString();
+            mpdState="stop";
+            streamReachable=false;
+            if(mode=="mpd") {queue.clear();currentIndex=-1;updateNow();}
+        }
+        rememberServer(endpoint);
+        if(mode!="mpd") switchMode("mpd");
+        else {saveSettings();refreshMode();pages->setCurrentIndex(0);}
+    }
     void switchMode(const QString &nextMode) {
         if(mode==nextMode) return;
         if(mode=="local") { localQueue=queue; localIndex=currentIndex; saveLocal(); player->stop(); }
@@ -563,7 +604,7 @@ private:
     }
     void refreshMode() {
         modeLabel->setText(mode=="local"?"Local Files · "+QFileInfo(musicFolder).fileName():"MPD · "+mpd.host);
-        if(mode=="mpd") refreshMPD(); else {renderQueue();updateNow();}
+        if(mode=="mpd") refreshMPD(); else {updateNow();fillLocalQueueIfNeeded();}
         updateStreamButton();
         browse("");
     }
@@ -717,7 +758,7 @@ private:
             QJsonArray a; for(const auto &t:library) a.append(toJson(t));
             writeJson(cache,{{"folder",musicFolder},{"tracks",a}});
             statusLabel->setText(QString("Local library: %1 tracks").arg(library.size()));
-            if(mode=="local") browse("");
+            if(mode=="local") {browse("");fillLocalQueueIfNeeded();}
         });
         QString folder=musicFolder;
         scanWatcher->setFuture(QtConcurrent::run([folder]{
@@ -749,9 +790,18 @@ private:
         } else updateNow();
         statusLabel->setText(QString("Added %1 random tracks").arg(needed));
     }
+    void fillLocalQueueIfNeeded() {
+        if(mode=="local" && autoFill && !loading && !library.isEmpty() && queue.size()<fillTarget) {
+            fillTo(fillTarget);
+        }
+    }
     void maybeFill() {
+        if(mode=="local") {fillLocalQueueIfNeeded();return;}
         if(autoFill && !loading && queue.size()<fillTarget) {
-            int target=fillTarget; QTimer::singleShot(0,this,[this,target]{fillTo(target);});
+            const QString endpoint=mpd.host+":"+QString::number(mpd.port);
+            QTimer::singleShot(0,this,[this,endpoint]{
+                if(mode=="mpd" && autoFill && endpoint==mpd.host+":"+QString::number(mpd.port)) fillTo(fillTarget);
+            });
         }
     }
     void showSettings() {
@@ -803,10 +853,12 @@ private:
         QString previousFolder=musicFolder; musicFolder=folder->text();
         QString h=host->currentText().trimmed();int colon=h.lastIndexOf(':');
         loadStream(h);
+        const QString previousEndpoint=mpd.host+":"+QString::number(mpd.port);
         mpd.host=colon>=0?h.left(colon):h;mpd.port=colon>=0?h.mid(colon+1).toInt():6600;
         mpd.password=password->text();
-        QString recentItem=mpd.host+":"+QString::number(mpd.port);QJsonArray next;
-        next.append(recentItem);for(auto v:recent)if(v.toString()!=recentItem&&next.size()<5)next.append(v);recent=next;
+        const QString recentItem=mpd.host+":"+QString::number(mpd.port);
+        if(previousEndpoint!=recentItem) mpdFiles.clear();
+        rememberServer(recentItem);
         fillTarget=target->value();autoFill=autoCheck->isChecked();showPath=pathCheck->isChecked();
         mpdStreamUrl=streamAddress->text().trimmed();
         streamUrls[mpd.host+":"+QString::number(mpd.port)]=mpdStreamUrl;

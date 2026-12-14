@@ -97,14 +97,17 @@ class PlayerState(private val context: Context) {
         updateRuntime()
         restoreQueue()
         val saved = prefs.getString("recentServers", "") ?: ""
-        recentServers.addAll(saved.split('|').filter { it.isNotBlank() })
+        recentServers.addAll(saved.split('|').filter { it.isNotBlank() }.distinct().take(5))
         connectMedia()
         probeStream(true)
-        if (mode == "local") browseLocal(folderUri) else browseMpd("")
+        if (mode == "local") {
+            browseLocal(folderUri)
+            fillLocalQueueIfNeeded()
+        } else browseMpd("")
         polling = scope.launch {
             while (isActive) {
                 if (mode == "mpd") refreshMpd()
-                else if (autoFill && localQueue.size < target()) fillTo(target())
+                else fillLocalQueueIfNeeded()
                 delay(3000)
             }
         }
@@ -213,7 +216,20 @@ class PlayerState(private val context: Context) {
         port = endpoint.substring(separator + 1)
         streamUrl = streamUrls.optString(endpoint, "")
         streamReachable = false
-        password = ""
+        val savedEndpoint = "${prefs.getString("host", "127.0.0.1")}:${prefs.getInt("port", 6600)}"
+        if (endpoint != savedEndpoint) password = ""
+        if (mode == "local") {
+            saveLocalQueue()
+            media?.stop()
+            media?.clearMediaItems()
+        }
+        mode = "mpd"
+        mpdStatus = MpdStatus()
+        mpdQueue.clear()
+        library.clear()
+        searchResults.clear()
+        browserPath = ""
+        prefs.edit().putString("mode", mode).apply()
         saveSettings()
     }
 
@@ -225,7 +241,10 @@ class PlayerState(private val context: Context) {
         updateRuntime()
         prefs.edit().putString("mode", mode).apply()
         searchResults.clear()
-        if (mode == "local") browseLocal(folderUri)
+        if (mode == "local") {
+            browseLocal(folderUri)
+            fillLocalQueueIfNeeded()
+        }
         else { browseMpd(""); probeStream(true); refreshMpd() }
     }
 
@@ -476,7 +495,13 @@ class PlayerState(private val context: Context) {
         else { media?.stop(); localQueue.clear(); localIndex = -1; saveLocalQueue() }
     }
 
-    fun fillTo(count: Int) {
+    private fun fillLocalQueueIfNeeded() {
+        if (mode == "local" && autoFill && folderUri.isNotBlank() && localQueue.size < target()) {
+            fillTo(target(), autoStart = false)
+        }
+    }
+
+    fun fillTo(count: Int, autoStart: Boolean = true) {
         if (filling) return
         filling = true
         scope.launch {
@@ -489,17 +514,23 @@ class PlayerState(private val context: Context) {
                     if (mpdQueue.isEmpty() && needed > 0 && mpdStatus.state == "stop") mpd.request("play")
                     refreshMpd()
                 } else {
-                    val root = DocumentFile.fromTreeUri(context, Uri.parse(folderUri))
+                    val folder = folderUri
+                    if (folder.isBlank()) return@launch
+                    val root = DocumentFile.fromTreeUri(context, Uri.parse(folder))
                     val files = withContext(Dispatchers.IO) { walk(root) }
+                    if (mode != "local" || folderUri != folder) return@launch
                     val needed = (count - localQueue.size).coerceAtLeast(0)
+                    val tracks = withContext(Dispatchers.IO) {
+                        if (files.isEmpty()) emptyList() else List(needed) { localTrack(files.random()) }
+                    }
+                    if (mode != "local" || folderUri != folder) return@launch
                     val wasEmpty = localQueue.isEmpty()
-                    if (files.isNotEmpty()) repeat(needed) {
-                        val track = withContext(Dispatchers.IO) { localTrack(files.random()) }
+                    for (track in tracks.take((count - localQueue.size).coerceAtLeast(0))) {
                         localQueue.add(track)
                         if ((media?.mediaItemCount ?: 0) > 0) media?.addMediaItem(mediaItem(track))
                     }
                     saveLocalQueue()
-                    if (wasEmpty && localQueue.isNotEmpty()) playLocal(0)
+                    if (autoStart && wasEmpty && localQueue.isNotEmpty()) playLocal(0)
                 }
                 message = "Queue filled to ${queue.size} tracks"
             } catch (error: Exception) { message = "Fill queue: ${error.message}" }
@@ -517,12 +548,13 @@ class PlayerState(private val context: Context) {
 
     fun refreshMpd() {
         if (mode != "mpd") return
+        val endpoint = host.trim() to port
         scope.launch {
             try {
                 val mpd = client()
                 val status = mpd.status()
                 val songs = mpd.queue()
-                if (mode != "mpd") return@launch
+                if (mode != "mpd" || endpoint != (host.trim() to port)) return@launch
                 mpdStatus = status
                 mpdQueue.clear(); mpdQueue.addAll(songs)
                 random = status.random; repeat = status.repeat; consume = status.consume
@@ -530,7 +562,10 @@ class PlayerState(private val context: Context) {
                 syncStream()
                 if (autoFill && songs.size < target() && !filling) fillTo(target())
             } catch (error: Exception) {
-                if (mode == "mpd") { stopStream(); message = "MPD: ${error.message}" }
+                if (mode == "mpd" && endpoint == (host.trim() to port)) {
+                    stopStream()
+                    message = "MPD: ${error.message}"
+                }
             }
         }
     }

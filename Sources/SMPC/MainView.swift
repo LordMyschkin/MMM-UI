@@ -146,6 +146,9 @@ struct MainView: View {
             Menu {
                 Button("Local Files…") { store.selectLocalFiles() }
                 Button("MPD Client") { store.selectMPDClient() }
+                ForEach(store.settings.recentMPD.prefix(5)) { instance in
+                    Button("MPD · \(instance.label)") { store.useMPDInstance(instance) }
+                }
                 Divider()
                 Button("Choose Music Folder…") { store.chooseMusicFolder() }
             } label: {

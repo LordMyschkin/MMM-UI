@@ -136,6 +136,10 @@ private fun AppScreen(state: PlayerState, pickFolder: () -> Unit) {
                 DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
                     DropdownMenuItem(text = { Text("Local Files") }, onClick = { modeMenu = false; state.switchMode("local") })
                     DropdownMenuItem(text = { Text("MPD Client") }, onClick = { modeMenu = false; state.switchMode("mpd") })
+                    for (endpoint in state.recentServers.take(5)) {
+                        DropdownMenuItem(text = { Text("MPD · $endpoint") },
+                            onClick = { modeMenu = false; state.useServer(endpoint) })
+                    }
                 }
             }
         }
