@@ -378,7 +378,7 @@ struct MainView: View {
                     }
                 } else {
                     Text("Connection").font(.system(size: 18, weight: .bold))
-                    Picker("Recent MPD servers", selection: Binding(
+                    Picker("Recent MPD servers", selection: Binding<String>(
                         get: {
                             let current = MPDInstance(host: store.settings.host, port: store.settings.port).id
                             return store.settings.recentMPD.contains { $0.id == current } ? current : ""

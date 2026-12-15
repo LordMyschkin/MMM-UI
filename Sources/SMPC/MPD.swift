@@ -176,10 +176,7 @@ struct MPDClient: Hashable, Sendable {
     }
     func statistics() async throws -> MPDStatistics { MPDStatistics(Self.fields(try await request("stats"))) }
     func libraryCount() async throws -> Int {
-        Int(Self.fields(try await request("searchcount \"(file != '')\""))["songs"] ?? "") ?? 0
-    }
-    func librarySong(at index: Int) async throws -> Song? {
-        Self.songs(try await request("search \"(file != '')\" window \(index):\(index + 1)")).first
+        Int(Self.fields(try await request("count \"(file != '')\""))["songs"] ?? "") ?? 0
     }
     func search(_ text: String) async throws -> [Song] {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
@@ -189,8 +186,8 @@ struct MPDClient: Hashable, Sendable {
         Self.entries(try await request(path.isEmpty ? "lsinfo" : "lsinfo \(Self.quote(path))"))
     }
 
-    func folderTracks(_ path: String) async throws -> [String] {
-        let response = try await request("listall \(Self.quote(path))")
+    func folderTracks(_ path: String = "") async throws -> [String] {
+        let response = try await request(path.isEmpty ? "listall" : "listall \(Self.quote(path))")
         return response.compactMap { line in
             guard line.hasPrefix("file: ") else { return nil }
             return String(line.dropFirst("file: ".count))

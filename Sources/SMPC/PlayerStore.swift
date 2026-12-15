@@ -512,42 +512,45 @@ enum MPDFolderAction {
         isFilling = true
         defer { isFilling = false }
         if isLocal { local.fill(to: target, autoStart: autoStart); return }
+        let mpd = client()
         do {
-            let mpd = client()
+            guard try await mpd.status().queueLength < target, isCurrent(mpd) else { return }
+            let files = try await mpd.folderTracks()
+            guard isCurrent(mpd), !Task.isCancelled else { return }
+            guard !files.isEmpty else { throw MPDError(message: "MPD library is empty. Update it in Settings.") }
             let initial = try await mpd.status()
-            guard !isLocal else { return }
             let missing = max(0, target - initial.queueLength)
-            guard missing > 0 else { return }
-            let count = try await mpd.libraryCount()
-            guard !isLocal else { return }
-            guard count > 0 else { throw MPDError(message: "MPD library is empty. Update it in Settings.") }
+            guard missing > 0, isCurrent(mpd) else { return }
             var queued = Set(try await mpd.queue().map(\.file))
-            var added = 0
+            queued.formUnion(recent)
+            var selection: [String] = []
             for _ in 0..<missing {
-                if Task.isCancelled || isLocal { return }
-                var chosen: Song?
+                var chosen = files[Int.random(in: files.indices)]
                 for _ in 0..<30 {
-                    guard let candidate = try await mpd.librarySong(at: Int.random(in: 0..<count)) else { continue }
-                    if chosen == nil { chosen = candidate }
-                    if !queued.contains(candidate.file) && !recent.contains(candidate.file) {
-                        chosen = candidate
-                        break
-                    }
+                    if !queued.contains(chosen) { break }
+                    chosen = files[Int.random(in: files.indices)]
                 }
-                guard let song = chosen else { throw MPDError(message: "MPD returned no library track.") }
-                guard !isLocal else { return }
-                _ = try await mpd.request("addid \(MPDClient.quote(song.file))")
-                queued.insert(song.file)
-                recent.append(song.file)
-                if recent.count > 50 { recent.removeFirst() }
-                added += 1
+                queued.insert(chosen)
+                selection.append(chosen)
             }
-            if autoStart && initial.state == "stop" && initial.queueLength == 0 && added > 0 {
+            let batchSize = 64
+            for start in stride(from: 0, to: selection.count, by: batchSize) {
+                guard isCurrent(mpd), !Task.isCancelled else { return }
+                let batch = selection[start..<min(start + batchSize, selection.count)]
+                _ = try await mpd.enqueueTracks(batch, at: nil)
+                guard isCurrent(mpd), !Task.isCancelled else { return }
+                recent.append(contentsOf: batch)
+                recent = Array(recent.suffix(50))
+            }
+            if autoStart && initial.state == "stop" && initial.queueLength == 0 {
                 _ = try await mpd.request("play")
             }
-            message = "Added \(added) random track\(added == 1 ? "" : "s")"
+            guard isCurrent(mpd) else { return }
+            message = "Added \(selection.count) random track\(selection.count == 1 ? "" : "s")"
             await refresh()
-        } catch { message = "Auto fill: \(error.localizedDescription)" }
+        } catch {
+            if isCurrent(mpd) { message = "Auto fill: \(error.localizedDescription)" }
+        }
     }
 
     func showAboutDialog() {
