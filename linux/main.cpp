@@ -398,7 +398,7 @@ private:
         play->addAction("Stop",this,&MainWindow::stopPlayback);
         auto *help=menuBar()->addMenu("Help");
         help->addAction("About MMM-UI Linux",this,[this]{ QMessageBox::about(this,"About MMM-UI Linux",
-            "MMM-UI Linux 0.1.0-11 · native Qt music player\n\nLocal folders, MPD and OwnTone, individual audio outputs, "
+            "MMM-UI Linux 0.1.0-12 · native Qt music player\n\nLocal folders, MPD and OwnTone, individual audio outputs, "
             "recursive folder queueing, infinite shuffle, tray and media controls."); });
     }
     void connectSignals() {
@@ -1075,6 +1075,10 @@ private: MainWindow *window;
 };
 
 int main(int argc,char **argv) {
+    // Audio playback does not need GPU video codecs. Avoid probing video drivers
+    // during Qt Multimedia initialization, which can crash on some Wayland systems.
+    qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",");
+    qputenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",");
     QApplication app(argc,argv); app.setApplicationName("MMM-UI-Linux");
     app.setOrganizationName("LordMyschkin");app.setQuitOnLastWindowClosed(false);
     MainWindow window; new MprisRoot(&window);new MprisPlayer(&window);
