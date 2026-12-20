@@ -24,6 +24,8 @@ struct Track {
     int id = -1;
     std::string path, title, artist, album, composer;
     double duration = 0;
+    std::string albumArtist;
+    int trackNumber = 0, discNumber = 1;
 };
 
 struct Status {
@@ -152,6 +154,17 @@ template<class T> T number(std::string_view value, T fallback = {}) {
     return result.ec == std::errc{} && result.ptr == end ? number : fallback;
 }
 
+inline std::string parentFolder(std::string_view path) {
+    auto slash = path.find_last_of("/\\");
+    return slash == path.npos ? std::string{} : std::string(path.substr(0, slash));
+}
+inline bool albumMatches(const Track& selected, const Track& other) {
+    if (selected.album != other.album) return false;
+    if (!selected.albumArtist.empty() && !other.albumArtist.empty()) return selected.albumArtist == other.albumArtist;
+    return parentFolder(selected.path) == parentFolder(other.path) ||
+        (!selected.artist.empty() && selected.artist == other.artist);
+}
+
 inline Status status(const Lines& lines) {
     Status result;
     for (const auto& line : lines) {
@@ -171,19 +184,25 @@ inline Status status(const Lines& lines) {
 
 inline std::vector<Track> tracks(const Lines& lines) {
     std::vector<Track> result;
+    bool hasTrack = false;
     for (const auto& line : lines) {
         const auto [key, value] = field(line);
         if (key == "file") {
+            hasTrack = true;
             result.emplace_back().path = value;
             result.back().title = value.substr(value.find_last_of('/') + 1);
             continue;
         }
-        if (result.empty()) continue;
+        if (key == "directory" || key == "playlist") hasTrack = false;
+        if (!hasTrack) continue;
         auto& track = result.back();
         if (key == "Id") track.id = number(value, -1);
         else if (key == "Title") track.title = value;
         else if (key == "Artist") track.artist = value;
         else if (key == "Album") track.album = value;
+        else if (key == "AlbumArtist") track.albumArtist = value;
+        else if (key == "Track") track.trackNumber = number<int>(value.substr(0,value.find('/')));
+        else if (key == "Disc") track.discNumber = std::max(1,number<int>(value.substr(0,value.find('/'))));
         else if (key == "Composer") track.composer = value;
         else if (key == "duration" || (key == "Time" && track.duration == 0))
             track.duration = number<double>(value);

@@ -32,6 +32,7 @@ enum MPDFolderAction {
     @Published var statistics: MPDStatistics?
     @Published var isFilling = false
     @Published private(set) var isAddingMPDFolder = false
+    @Published private(set) var isReplacingWithAlbum = false
     @Published var streamReachable = false
     @Published var seekDraft = 0.0
     @Published var volumeDraft = 0.0
@@ -40,6 +41,7 @@ enum MPDFolderAction {
     @Published var dropTargetID: Int?
 
     private var worker: Task<Void, Never>?
+    private var fileImport: Task<Void, Never>?
     private var lastSongID = Int.min
     private var lastQueueVersion = Int.min
     private var recent: [String] = []
@@ -95,6 +97,7 @@ enum MPDFolderAction {
     func stop() {
         worker?.cancel()
         worker = nil
+        fileImport?.cancel()
         if isLocal { persistLocalQueue() }
         local.deactivate()
         mpdStream.stop()
@@ -197,7 +200,29 @@ enum MPDFolderAction {
 
     func selectLocalFiles() {
         if settings.musicFolder.isEmpty { chooseMusicFolder(); return }
+        fileImport?.cancel()
         switchToLocal()
+    }
+
+    @discardableResult
+    func playMP3Files(_ urls: [URL]) -> Bool {
+        let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "mp3" }
+        guard !files.isEmpty else { return false }
+        fileImport?.cancel()
+        start()
+        fileImport = Task {
+            let songs = await LocalBackend.readMP3Files(files)
+            guard !Task.isCancelled else { return }
+            fileImport = nil
+            guard !songs.isEmpty else {
+                message = "No playable MP3 files in the selection."
+                return
+            }
+            if !isLocal { switchToLocal() }
+            local.prependAndPlay(songs)
+            page = .queue
+        }
+        return true
     }
 
     func chooseMusicFolder() {
@@ -208,6 +233,7 @@ enum MPDFolderAction {
         panel.allowsMultipleSelection = false
         if !settings.musicFolder.isEmpty { panel.directoryURL = URL(fileURLWithPath: settings.musicFolder) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        fileImport?.cancel()
         settings.musicFolder = url.path
         switchToLocal()
     }
@@ -227,6 +253,7 @@ enum MPDFolderAction {
     }
 
     func useMPDInstance(_ instance: MPDInstance) {
+        fileImport?.cancel()
         if isLocal {
             persistLocalQueue()
             local.deactivate()
@@ -415,6 +442,63 @@ enum MPDFolderAction {
     func addFolder(_ path: String, afterCurrent: Bool = false) {
         guard isLocal else { return }
         local.addFolder(path, afterCurrent: afterCurrent)
+    }
+
+    func playWholeAlbum(_ song: Song) {
+        guard !isReplacingWithAlbum else { return }
+        isReplacingWithAlbum = true
+        let localMode = isLocal
+        let mpd = client()
+        message = "Reading album…"
+        Task {
+            defer { isReplacingWithAlbum = false }
+            if localMode {
+                let tracks = await local.albumTracks(for: song)
+                guard isLocal, queue.contains(where: { $0.id == song.id && $0.file == song.file }) else { return }
+                guard !tracks.isEmpty else { message = "No album tracks found."; return }
+                local.replaceWithAlbum(tracks, replacing: song.id)
+                return
+            }
+            var inserted: [Int] = []
+            var startedPlayback = false
+            do {
+                let tracks = try await mpd.albumTracks(for: song)
+                guard isCurrent(mpd) else { return }
+                guard !tracks.isEmpty else { message = "No album tracks found."; return }
+                let latest = try await mpd.queue()
+                guard isCurrent(mpd), let index = latest.firstIndex(where: { $0.id == song.id && $0.file == song.file }) else {
+                    return
+                }
+                for (offset, track) in tracks.enumerated() {
+                    guard isCurrent(mpd) else {
+                        throw MPDError(message: "MPD source changed.")
+                    }
+                    inserted += try await mpd.enqueueTracks([track.file][...], at: index + 1 + offset)
+                    guard inserted.count == offset + 1 else {
+                        throw MPDError(message: "MPD returned no queue ID.")
+                    }
+                }
+                guard isCurrent(mpd), let firstID = inserted.first else {
+                    throw MPDError(message: "MPD source changed.")
+                }
+                mpdStream.stop()
+                _ = try await mpd.request("playid \(firstID)")
+                startedPlayback = true
+                if try await mpd.queue().contains(where: { $0.id == song.id }) {
+                    _ = try await mpd.request("deleteid \(song.id)")
+                }
+                guard isCurrent(mpd) else { return }
+                await refresh()
+                message = "Playing album · \(tracks.count) tracks"
+            } catch {
+                if !startedPlayback {
+                    for id in inserted { _ = try? await mpd.request("deleteid \(id)") }
+                }
+                guard isCurrent(mpd) else { return }
+                await refresh()
+                message = "Whole Album: \(error.localizedDescription)"
+            }
+        }
     }
 
     func addMPDFolder(_ path: String, action: MPDFolderAction) {

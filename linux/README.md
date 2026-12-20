@@ -23,5 +23,5 @@ In MPD Client mode, the app checks `http://SERVER:8000/` and `http://SERVER:3689
 
 ```sh
 makepkg -f
-sudo pacman -U ./mmm-ui-linux-0.1.0-12-x86_64.pkg.tar.zst
+sudo pacman -U ./mmm-ui-linux-0.1.0-13-x86_64.pkg.tar.zst
 ```

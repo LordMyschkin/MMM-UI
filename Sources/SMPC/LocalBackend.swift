@@ -141,36 +141,68 @@ private struct LocalLibraryCache: Codable, Sendable {
         var songs: [Song] = []
         for url in urls {
             if Task.isCancelled { break }
-            let asset = AVURLAsset(url: url)
-            let metadata = (try? await asset.load(.commonMetadata)) ?? []
-            let duration = (try? await asset.load(.duration).seconds) ?? 0
-            var song = Song(file: url.path,
-                            title: url.deletingPathExtension().lastPathComponent,
-                            album: url.deletingLastPathComponent().lastPathComponent,
-                            duration: duration.isFinite ? duration : 0)
-            for item in metadata {
-                let value = (try? await item.load(.stringValue)) ?? ""
-                switch item.commonKey?.rawValue {
-                case "title": if !value.isEmpty { song.title = value }
-                case "artist": song.artist = value
-                case "albumName": song.album = value
-                case "creator": if !value.isEmpty { song.composer = value }
-                default: break
-                }
-                if item.identifier?.rawValue.lowercased().contains("composer") == true, !value.isEmpty {
-                    song.composer = value
-                }
-            }
-            songs.append(song)
+            songs.append(await readTrack(AVURLAsset(url: url)))
         }
         return songs.sorted { $0.file.localizedStandardCompare($1.file) == .orderedAscending }
     }
 
-    private nonisolated static func audioFiles(in folder: String) -> [URL] {
+    nonisolated static func readMP3Files(_ urls: [URL]) async -> [Song] {
+        var songs: [Song] = []
+        for url in urls {
+            if Task.isCancelled { break }
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            let asset = AVURLAsset(url: url)
+            guard (try? await asset.load(.isPlayable)) == true else { continue }
+            songs.append(await readTrack(asset))
+        }
+        return songs
+    }
+
+    private nonisolated static func readTrack(_ asset: AVURLAsset) async -> Song {
+        let url = asset.url
+        let metadata = (try? await asset.load(.commonMetadata)) ?? []
+        let duration = (try? await asset.load(.duration).seconds) ?? 0
+        var song = Song(file: url.path,
+                        title: url.deletingPathExtension().lastPathComponent,
+                        album: url.deletingLastPathComponent().lastPathComponent,
+                        duration: duration.isFinite ? duration : 0,
+                        hasAlbumTag: false)
+        for item in metadata {
+            let value = (try? await item.load(.stringValue)) ?? ""
+            switch item.commonKey?.rawValue {
+            case "title": if !value.isEmpty { song.title = value }
+            case "artist": song.artist = value
+            case "albumName":
+                if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    song.album = value
+                    song.hasAlbumTag = true
+                }
+            case "creator": if !value.isEmpty { song.composer = value }
+            default: break
+            }
+            if item.identifier?.rawValue.lowercased().contains("composer") == true, !value.isEmpty {
+                song.composer = value
+            }
+        }
+        for item in (try? await asset.load(.metadata)) ?? [] {
+            let identifier = item.identifier?.rawValue.lowercased() ?? ""
+            if identifier.hasSuffix("/trck") || identifier.hasSuffix("/trkn") || identifier.hasSuffix("/tracknumber") {
+                song.trackNumber = (try? await item.load(.stringValue))?.split(separator: "/").first.flatMap { Int($0) }
+            } else if identifier.hasSuffix("/tpos") || identifier.hasSuffix("/disk") || identifier.hasSuffix("/discnumber") {
+                song.discNumber = (try? await item.load(.stringValue))?.split(separator: "/").first.flatMap { Int($0) }
+            } else if identifier.hasSuffix("/tpe2") || identifier.hasSuffix("/aart") || identifier.hasSuffix("/albumartist") {
+                song.albumArtist = try? await item.load(.stringValue)
+            }
+        }
+        return song
+    }
+
+    private nonisolated static func audioFiles(in folder: String, recursive: Bool = true) -> [URL] {
         let root = URL(fileURLWithPath: folder, isDirectory: true)
         let extensions: Set<String> = ["mp3", "m4a", "aac", "wav", "aiff", "aif", "flac", "caf", "alac"]
         guard let enumerator = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+            at: root, includingPropertiesForKeys: [.isRegularFileKey],
+            options: recursive ? [.skipsHiddenFiles] : [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         ) else { return [] }
         var urls: [URL] = []
         for case let url as URL in enumerator {
@@ -179,6 +211,34 @@ private struct LocalLibraryCache: Codable, Sendable {
             urls.append(url)
         }
         return urls
+    }
+
+    func albumTracks(for song: Song) async -> [Song] {
+        let selected = await Self.readTrack(AVURLAsset(url: URL(fileURLWithPath: song.file)))
+        var candidates: [Song] = []
+        for url in Self.audioFiles(in: selected.parentFolder, recursive: false) {
+            if Task.isCancelled { return [] }
+            candidates.append(await Self.readTrack(AVURLAsset(url: url)))
+        }
+        if selected.hasAlbumTag == true {
+            candidates += library.filter { $0.parentFolder != selected.parentFolder && selected.albumMatches($0) }
+            candidates = candidates.filter { $0.hasAlbumTag != false && selected.albumMatches($0) }
+        }
+        return Song.albumOrder(candidates)
+    }
+
+    func replaceWithAlbum(_ songs: [Song], replacing id: Int) {
+        guard let store, !songs.isEmpty, let position = store.queue.firstIndex(where: { $0.id == id }) else { return }
+        let added = songs.map { song -> Song in
+            var copy = song
+            copy.id = nextID
+            nextID += 1
+            return copy
+        }
+        store.queue.replaceSubrange(position...position, with: added)
+        reindex()
+        store.persistLocalQueue()
+        play(added[0].id)
     }
 
     func browse(_ path: String) {
@@ -284,6 +344,20 @@ private struct LocalLibraryCache: Codable, Sendable {
         reindex()
         store.persistLocalQueue()
         store.message = "Added \(songs.count) track\(songs.count == 1 ? "" : "s") from \((folder as NSString).lastPathComponent)"
+    }
+
+    func prependAndPlay(_ songs: [Song]) {
+        guard let store, !songs.isEmpty else { return }
+        let added = songs.map { song in
+            var copy = song
+            copy.id = nextID
+            nextID += 1
+            return copy
+        }
+        store.queue.insert(contentsOf: added, at: 0)
+        reindex()
+        store.persistLocalQueue()
+        play(added[0].id)
     }
 
     func play(_ id: Int) {

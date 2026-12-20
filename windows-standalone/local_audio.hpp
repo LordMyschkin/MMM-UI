@@ -159,6 +159,11 @@ inline mpd::Track metadata(const std::wstring& path, const auto& encode) {
     if (auto title = read(PKEY_Title); !title.empty()) track.title = std::move(title);
     track.artist = read(PKEY_Music_Artist);
     track.album = read(PKEY_Music_AlbumTitle);
+    track.albumArtist = read(PKEY_Music_AlbumArtist);
+    PROPVARIANT trackNumber{};
+    if (SUCCEEDED(properties->GetValue(PKEY_Music_TrackNumber, &trackNumber)) && trackNumber.vt == VT_UI4)
+        track.trackNumber = static_cast<int>(trackNumber.ulVal);
+    PropVariantClear(&trackNumber);
     track.composer = read(PKEY_Music_Composer);
     PROPVARIANT duration{};
     if (SUCCEEDED(properties->GetValue(PKEY_Media_Duration, &duration)) && duration.vt == VT_UI8)

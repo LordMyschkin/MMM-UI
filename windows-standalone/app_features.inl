@@ -320,6 +320,87 @@ void App::moveTrack(int id, int position) {
     redraw();
 }
 
+static void orderAlbum(std::vector<mpd::Track>& tracks) {
+    std::sort(tracks.begin(), tracks.end(), [](const auto& a, const auto& b) {
+        if (a.discNumber != b.discNumber) return a.discNumber < b.discNumber;
+        if (a.trackNumber && b.trackNumber && a.trackNumber != b.trackNumber) return a.trackNumber < b.trackNumber;
+        if (bool(a.trackNumber) != bool(b.trackNumber)) return a.trackNumber != 0;
+        return StrCmpLogicalW(wide(a.path).c_str(), wide(b.path).c_str()) < 0;
+    });
+    std::unordered_set<std::string> seen;
+    std::erase_if(tracks, [&](const auto& track){return !seen.insert(track.path).second;});
+    if (tracks.size() > 10) tracks.resize(10);
+}
+void App::wholeAlbum(int row) {
+    if (row < 0 || row >= static_cast<int>(queue_.size())) return;
+    auto selected = queue_[row];
+    if (localMode_) {
+        auto folder = local::parent(wide(selected.path));
+        selected = local::metadata(wide(selected.path), utf8);
+        std::vector<mpd::Track> tracks;
+        local::readDirectory(folder, [&](const std::wstring& path, bool directory) {
+            if (!directory && local::audioFile(path)) tracks.push_back(local::metadata(path, utf8));
+            return true;
+        });
+        if (!selected.album.empty()) {
+            for (const auto& track : localLibrary_)
+                if (mpd::parentFolder(track.path) != mpd::parentFolder(selected.path) && mpd::albumMatches(selected, track))
+                    tracks.push_back(track);
+            std::erase_if(tracks, [&](const auto& track) { return !mpd::albumMatches(selected, track); });
+        }
+        orderAlbum(tracks);
+        if (tracks.empty()) { notice_ = L"Keine Albumtitel gefunden"; redraw(); return; }
+        for (auto& track : tracks) track.id = nextLocalId_++;
+        int first = tracks.front().id;
+        queue_.erase(queue_.begin() + row);
+        queue_.insert(queue_.begin() + row, tracks.begin(), tracks.end());
+        selected_ = row;
+        savePreferences();
+        playLocal(first);
+        return;
+    }
+    if (!connected_) return;
+    enqueue([selected](mpd::Connection& client, Response& response) {
+        auto tracks = mpd::tracks(client.request(selected.album.empty()
+            ? "lsinfo " + mpd::quote(mpd::parentFolder(selected.path))
+            : "find album " + mpd::quote(selected.album)));
+        if (!selected.album.empty())
+            std::erase_if(tracks, [&](const auto& track) { return !mpd::albumMatches(selected, track); });
+        orderAlbum(tracks);
+        if (tracks.empty()) { response.notice = L"Keine Albumtitel gefunden"; return; }
+        auto queue = mpd::tracks(client.request("playlistinfo"));
+        auto target = std::find_if(queue.begin(), queue.end(), [&](const auto& track) {
+            return track.id == selected.id && track.path == selected.path;
+        });
+        if (target == queue.end()) return;
+        auto position = std::distance(queue.begin(), target) + 1;
+        std::vector<int> inserted;
+        bool playing = false;
+        try {
+            for (const auto& track : tracks) {
+                int id = -1;
+                for (const auto& line : client.request("addid " + mpd::quote(track.path) + " " + std::to_string(position++))) {
+                    auto [key,value] = mpd::field(line);
+                    if (key == "Id" || key == "id") { id = mpd::number(value, -1); break; }
+                }
+                if (id < 0) throw std::runtime_error("No queue ID returned");
+                inserted.push_back(id);
+            }
+            client.request("playid " + std::to_string(inserted.front()));
+            playing = true;
+            auto remaining = mpd::tracks(client.request("playlistinfo"));
+            if (std::any_of(remaining.begin(), remaining.end(), [&](const auto& track){return track.id == selected.id;}))
+                client.request("deleteid " + std::to_string(selected.id));
+            response.notice = L"Album wird abgespielt · " + std::to_wstring(tracks.size()) + L" Titel";
+        } catch (const std::exception& error) {
+            if (!playing) for (int id : inserted) {
+                try { client.request("deleteid " + std::to_string(id)); } catch (...) {}
+            }
+            response.notice = L"Whole Album: " + wide(error.what());
+        }
+    });
+}
+
 void App::folderMenu(int row, POINT point) {
     if (row >= 0 && (row >= static_cast<int>(items_.size()) || !items_[row].folder)) return;
     HMENU menu = CreatePopupMenu();
@@ -789,7 +870,7 @@ void App::trackBanner() {
 
 void App::requestClose() {
     if (closingAfterPause_) return;
-    if (!localMode_ && connected_ && askPause_) {
+    if (!localMode_ && connected_ && askPause_ && status_.state == "play") {
         int choice = MessageBoxW(window_, L"MPD vor dem Beenden pausieren?", L"MMM-UI", MB_YESNOCANCEL | MB_DEFBUTTON2);
         if (choice == IDCANCEL) return;
         if (choice == IDYES) {

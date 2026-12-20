@@ -274,6 +274,7 @@ private:
     void addResult(int row, Action action);
     void addFolder(int row, int placement = 0);
     void folderMenu(int row, POINT screenPoint);
+    void wholeAlbum(int row);
     void requestOutputs(std::string command = {});
     void outputLayout(float width, float height);
     std::vector<mpd::Output> outputs_;
@@ -1220,13 +1221,30 @@ LRESULT App::handle(UINT message, WPARAM wParam, LPARAM lParam) {
     }
     case WM_MOUSELEAVE: trackingMouse_ = false; mouseX_ = mouseY_ = -1; redraw(); return 0;
     case WM_RBUTTONUP: {
-        if (localMode_ || view_ != View::Library || settingsOpen_ || sourceMenu_ || outputsOpen_) return 0;
+        if ((view_ != View::Queue && (localMode_ || view_ != View::Library)) || settingsOpen_ || sourceMenu_ || outputsOpen_) return 0;
         POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         const float x=point.x / scale(), y=point.y / scale();
         auto item = std::find_if(hits_.begin(), hits_.end(), [&](const Hit& hit) {
             return hit.action == Action::SelectRow && contains(hit.bounds, x, y);
         });
-        if (item != hits_.end()) { ClientToScreen(window_, &point); folderMenu(item->value, point); }
+        if (item != hits_.end()) {
+            ClientToScreen(window_, &point);
+            if (view_ == View::Queue) {
+                int row = item->value;
+                if (row < 0 || row >= static_cast<int>(queue_.size())) return 0;
+                int id = queue_[row].id;
+                HMENU menu = CreatePopupMenu();
+                if (menu) {
+                    AppendMenuW(menu, MF_STRING, 1, L"Whole Album");
+                    auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window_, nullptr);
+                    DestroyMenu(menu);
+                    if (choice == 1) {
+                        auto selected = std::find_if(queue_.begin(), queue_.end(), [&](const auto& track){return track.id == id;});
+                        if (selected != queue_.end()) wholeAlbum(static_cast<int>(selected - queue_.begin()));
+                    }
+                }
+            } else folderMenu(item->value, point);
+        }
         return 0;
     }
     case WM_LBUTTONDOWN:

@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum Palette {
     static let background = Color(hex: 0x10151D)
@@ -124,11 +125,33 @@ struct MainView: View {
         .background(Palette.background)
         .foregroundStyle(Palette.text)
         .preferredColorScheme(.dark)
+        .onDrop(of: [.fileURL], isTargeted: nil, perform: loadDroppedFiles)
         .onAppear { store.start(); store.seekDraft = store.status.elapsed; store.volumeDraft = Double(max(0, store.status.volume)) }
         .onChange(of: store.status.elapsed) { _, value in if !store.seeking { store.seekDraft = value } }
         .onChange(of: store.status.volume) { _, value in if !store.adjustingVolume { store.volumeDraft = Double(max(0, value)) } }
         .sheet(isPresented: $store.showAbout) { AboutView(store: store) }
         .sheet(isPresented: $store.showSettings) { settingsPopup }
+    }
+
+    private func loadDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let group = DispatchGroup()
+        var files = [URL?](repeating: nil, count: providers.count)
+        for (index, provider) in providers.enumerated() {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url = (item as? URL)
+                    ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                DispatchQueue.main.async {
+                    files[index] = url
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            store.playMP3Files(files.compactMap { $0 })
+        }
+        return true
     }
 
     private var header: some View {
@@ -646,6 +669,10 @@ private struct QueueRow: View {
                     in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7)
             .stroke(store.dropTargetID == song.id ? Palette.accent : Color.clear, lineWidth: 2))
+        .contextMenu {
+            Button("Whole Album") { store.playWholeAlbum(song) }
+                .disabled(store.isReplacingWithAlbum)
+        }
         .draggable(String(song.id))
         .dropDestination(for: String.self) { dragged, location in
             guard let text = dragged.first, let source = Int(text) else { return false }

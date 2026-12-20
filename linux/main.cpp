@@ -3,6 +3,7 @@
 #include <QtMultimedia>
 #include <QtConcurrent>
 #include <QtDBus>
+#include <QCollator>
 #include <taglib/fileref.h>
 #include <taglib/tag.h>
 #include <taglib/audioproperties.h>
@@ -15,17 +16,21 @@ struct Track {
     QString path, title, artist, album, composer;
     int id = -1;
     int seconds = 0;
+    QString albumArtist;
+    int trackNumber = 0, discNumber = 1;
 };
 
 static QJsonObject toJson(const Track &t) {
     return {{"path",t.path},{"title",t.title},{"artist",t.artist},{"album",t.album},
-            {"composer",t.composer},{"id",t.id},{"seconds",t.seconds}};
+            {"composer",t.composer},{"id",t.id},{"seconds",t.seconds},
+            {"albumArtist",t.albumArtist},{"trackNumber",t.trackNumber},{"discNumber",t.discNumber}};
 }
 static Track fromJson(const QJsonObject &o) {
     Track t; t.path=o.value("path").toString(); t.title=o.value("title").toString();
     t.artist=o.value("artist").toString(); t.album=o.value("album").toString();
     t.composer=o.value("composer").toString(); t.id=o.value("id").toInt(-1);
-    t.seconds=o.value("seconds").toInt(); return t;
+    t.seconds=o.value("seconds").toInt(); t.albumArtist=o.value("albumArtist").toString();
+    t.trackNumber=o.value("trackNumber").toInt(); t.discNumber=o.value("discNumber").toInt(1); return t;
 }
 static QString timeText(qint64 ms) {
     int s=qMax<qint64>(0,ms/1000); return QString("%1:%2").arg(s/60).arg(s%60,2,10,QChar('0'));
@@ -50,16 +55,42 @@ static Track taggedTrack(const QString &path) {
         auto str=[](const TagLib::String &s){ return QString::fromUtf8(s.to8Bit(true).c_str()); };
         if (ref.tag()) {
             if (!ref.tag()->title().isEmpty()) t.title=str(ref.tag()->title());
-            t.artist=str(ref.tag()->artist()); t.album=str(ref.tag()->album());
+            t.artist=str(ref.tag()->artist()); t.album=str(ref.tag()->album()); t.trackNumber=ref.tag()->track();
         }
         if (ref.audioProperties()) t.seconds=ref.audioProperties()->lengthInSeconds();
         if (ref.file()) {
             auto props=ref.file()->properties();
             auto composers=props.value("COMPOSER");
             if (!composers.isEmpty()) t.composer=str(composers.front());
+            auto albumArtists=props.value("ALBUMARTIST");
+            if(!albumArtists.isEmpty()) t.albumArtist=str(albumArtists.front());
+            auto discs=props.value("DISCNUMBER");
+            if(!discs.isEmpty()) t.discNumber=qMax(1,str(discs.front()).section('/',0,0).toInt());
         }
     }
     return t;
+}
+
+static bool albumMatches(const Track &selected,const Track &other) {
+    if(selected.album!=other.album) return false;
+    if(!selected.albumArtist.isEmpty() && !other.albumArtist.isEmpty()) return selected.albumArtist==other.albumArtist;
+    return QFileInfo(selected.path).path()==QFileInfo(other.path).path() ||
+        (!selected.artist.isEmpty() && selected.artist==other.artist);
+}
+static void orderAlbum(QVector<Track> &tracks) {
+    QCollator collator;collator.setNumericMode(true);
+    std::sort(tracks.begin(),tracks.end(),[&](const Track &a,const Track &b){
+        if(a.discNumber!=b.discNumber) return a.discNumber<b.discNumber;
+        if(a.trackNumber && b.trackNumber && a.trackNumber!=b.trackNumber) return a.trackNumber<b.trackNumber;
+        if(bool(a.trackNumber)!=bool(b.trackNumber)) return a.trackNumber!=0;
+        return collator.compare(a.path,b.path)<0;
+    });
+    QSet<QString> seen;
+    tracks.erase(std::remove_if(tracks.begin(),tracks.end(),[&](const Track &t){
+        if(seen.contains(t.path)) return true;
+        seen.insert(t.path);return false;
+    }),tracks.end());
+    if(tracks.size()>10) tracks.resize(10);
 }
 
 class MPD {
@@ -106,10 +137,14 @@ public:
             int p=line.indexOf(": "); if(p<0) continue;
             QString k=line.left(p),v=line.mid(p+2);
             if(k=="file") { flush(); has=true; t.path=v; t.title=QFileInfo(v).completeBaseName(); }
+            else if(k=="directory" || k=="playlist") {flush();continue;}
             else if(!has) continue;
             else if(k=="Title") t.title=v;
             else if(k=="Artist") t.artist=v;
             else if(k=="Album") t.album=v;
+            else if(k=="AlbumArtist") t.albumArtist=v;
+            else if(k=="Track") t.trackNumber=v.section('/',0,0).toInt();
+            else if(k=="Disc") t.discNumber=qMax(1,v.section('/',0,0).toInt());
             else if(k=="Composer") t.composer=v;
             else if(k=="Id") t.id=v.toInt();
             else if(k=="Time" || k=="duration") t.seconds=v.toDouble();
@@ -398,11 +433,25 @@ private:
         play->addAction("Stop",this,&MainWindow::stopPlayback);
         auto *help=menuBar()->addMenu("Help");
         help->addAction("About MMM-UI Linux",this,[this]{ QMessageBox::about(this,"About MMM-UI Linux",
-            "MMM-UI Linux 0.1.0-12 · native Qt music player\n\nLocal folders, MPD and OwnTone, individual audio outputs, "
+            "MMM-UI Linux 0.1.0-13 · native Qt music player\n\nLocal folders, MPD and OwnTone, individual audio outputs, "
             "recursive folder queueing, infinite shuffle, tray and media controls."); });
     }
     void connectSignals() {
         connect(queueTable,&QueueTable::cellDoubleClicked,this,[this](int row,int){playRow(row);});
+        queueTable->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(queueTable,&QWidget::customContextMenuRequested,this,[this](QPoint point){
+            int row=queueTable->rowAt(point.y());
+            if(row<0) return;
+            QMenu menu;
+            const auto selected=queue.value(row);
+            menu.addAction("Whole Album",this,[this,row,selected]{
+                if(mode=="mpd") {
+                    auto found=std::find_if(queue.begin(),queue.end(),[&](const Track &t){return t.id==selected.id && t.path==selected.path;});
+                    if(found!=queue.end()) playWholeAlbum(std::distance(queue.begin(),found));
+                } else if(row<queue.size() && queue[row].path==selected.path) playWholeAlbum(row);
+            });
+            menu.exec(queueTable->viewport()->mapToGlobal(point));
+        });
         connect(queueTable,&QueueTable::moveRequested,this,[this](int from,int to){moveRow(from,to);});
         connect(player,&QMediaPlayer::mediaStatusChanged,this,[this](QMediaPlayer::MediaStatus s){
             if(mode=="local" && s==QMediaPlayer::EndOfMedia) next();
@@ -748,6 +797,70 @@ private:
         if(tray) tray->setToolTip(t.title.isEmpty()?"MMM-UI Linux":t.title+" — "+t.artist);
         renderQueue();
     }
+    void playWholeAlbum(int row) {
+        if(row<0 || row>=queue.size()) return;
+        Track selected=queue[row];
+        QVector<Track> tracks;
+        if(mode=="local") {
+            selected=taggedTrack(selected.path);
+            const auto directory=QFileInfo(selected.path).absolutePath();
+            const auto files=QDir(directory).entryInfoList(QDir::Files,QDir::Name);
+            const QSet<QString> extensions={"mp3","flac","m4a","aac","ogg","opus","wav","aiff","wma"};
+            for(const auto &file:files)
+                if(extensions.contains(file.suffix().toLower())) tracks.append(taggedTrack(file.absoluteFilePath()));
+            if(!selected.album.isEmpty()) {
+                for(const auto &track:library)
+                    if(QFileInfo(track.path).absolutePath()!=directory && albumMatches(selected,track)) tracks.append(track);
+                tracks.erase(std::remove_if(tracks.begin(),tracks.end(),[&](const Track &t){return !albumMatches(selected,t);}),tracks.end());
+            }
+            orderAlbum(tracks);
+            if(tracks.isEmpty()) {statusLabel->setText("No album tracks found");return;}
+            queue.removeAt(row);
+            for(const auto &track:tracks) queue.insert(row++,track);
+            playRow(row-tracks.size());
+            return;
+        }
+        QString request=selected.album.trimmed().isEmpty()
+            ? "lsinfo "+MPD::quoted(QFileInfo(selected.path).path()=="."?"":QFileInfo(selected.path).path())
+            : "find album "+MPD::quoted(selected.album);
+        tracks=MPD::tracks(mpd.command(request));
+        if(!mpd.error.isEmpty()) {statusLabel->setText(mpd.error);return;}
+        if(!selected.album.trimmed().isEmpty())
+            tracks.erase(std::remove_if(tracks.begin(),tracks.end(),[&](const Track &t){return !albumMatches(selected,t);}),tracks.end());
+        orderAlbum(tracks);
+        if(tracks.isEmpty()) {statusLabel->setText("No album tracks found");return;}
+        auto fresh=MPD::tracks(mpd.command("playlistinfo"));
+        if(!mpd.error.isEmpty()) {statusLabel->setText(mpd.error);return;}
+        auto target=std::find_if(fresh.begin(),fresh.end(),[&](const Track &t){return t.id==selected.id && t.path==selected.path;});
+        if(target==fresh.end()) return;
+        int position=std::distance(fresh.begin(),target)+1;
+        QStringList inserted;
+        QString error;
+        for(const auto &track:tracks) {
+            auto values=MPD::fields(mpd.command("addid "+MPD::quoted(track.path)+" "+QString::number(position++)));
+            bool ok=false;
+            const auto id=values.value("Id",values.value("id")).toUInt(&ok);
+            if(!mpd.error.isEmpty() || !ok) {error=mpd.error.isEmpty()?"No queue ID returned":mpd.error;break;}
+            inserted<<QString::number(id);
+        }
+        bool playing=false;
+        if(error.isEmpty()) {
+            stopStream();
+            mpd.command("playid "+inserted.first());
+            error=mpd.error;
+            playing=error.isEmpty();
+        }
+        if(!playing) for(const auto &id:inserted) mpd.command("deleteid "+id);
+        else {
+            auto remaining=MPD::tracks(mpd.command("playlistinfo"));
+            error=mpd.error;
+            if(error.isEmpty() && std::any_of(remaining.begin(),remaining.end(),[&](const Track &t){return t.id==selected.id;})) {
+                mpd.command("deleteid "+QString::number(selected.id));error=mpd.error;
+            }
+        }
+        refreshMPD();
+        statusLabel->setText(error.isEmpty()?QString("Playing album · %1 tracks").arg(tracks.size()):"Whole Album: "+error);
+    }
     void playRow(int row) {
         if(row<0 || row>=queue.size()) { if(mode=="local") player->stop(); return; }
         if(mode=="mpd") {stopStream();mpd.command("playid "+QString::number(queue[row].id));refreshMPD();return;}
@@ -1024,7 +1137,7 @@ private:
         switchMode(source->currentIndex()==0?"local":"mpd");saveSettings();probeStream(true);refreshMode();maybeFill();
     }
     void closeCompletely() {
-        if(mode=="mpd"&&askPause) {
+        if(mode=="mpd"&&askPause&&mpdState=="play") {
             showWindow();
             auto choice=QMessageBox::question(this,"Quit MMM-UI Linux","Pause MPD before quitting?",
                 QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,QMessageBox::No);

@@ -34,11 +34,21 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>MMM-UI</string>
   <key>CFBundleDisplayName</key><string>MMM-UI</string>
   <key>CFBundleIdentifier</key><string>org.lordmyschkin.smpc</string>
-  <key>CFBundleVersion</key><string>5</string>
-  <key>CFBundleShortVersionString</key><string>0.2.4</string>
+  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleShortVersionString</key><string>0.2.5</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>s-mpc</string>
   <key>CFBundleIconFile</key><string>MMM-UI.icns</string>
+  <key>NSServices</key>
+  <array><dict>
+    <key>NSMenuItem</key><dict><key>default</key><string>Play in MMM-UI</string></dict>
+    <key>NSMessage</key><string>playMP3Files</string>
+    <key>NSPortName</key><string>MMM-UI</string>
+    <key>NSSendFileTypes</key><array><string>public.mp3</string></array>
+    <key>NSRequiredContext</key><dict>
+      <key>NSApplicationIdentifier</key><string>com.apple.finder</string>
+    </dict>
+  </dict></array>
   <key>NSAppTransportSecurity</key><dict>
     <key>NSAllowsArbitraryLoads</key><true/>
   </dict>

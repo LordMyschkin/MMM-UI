@@ -2,8 +2,24 @@ import AppKit
 import SwiftUI
 
 final class SMPCDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) { cleanMenus() }
     func applicationDidBecomeActive(_ notification: Notification) { cleanMenus() }
+
+    @MainActor @objc(playMP3Files:userData:error:)
+    func playMP3Files(_ pasteboard: NSPasteboard, userData: String?,
+                      error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let files = pasteboard.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if PlayerStore.shared.playMP3Files(files) {
+            MenuBarController.shared.restoreWindow()
+        } else {
+            error.pointee = "Select at least one MP3 file." as NSString
+        }
+    }
 
     private func cleanMenus() {
         DispatchQueue.main.async {
@@ -25,7 +41,7 @@ final class SMPCDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let store = PlayerStore.shared
-        guard store.settings.source == .mpd && store.settings.askPauseOnExit else {
+        guard store.settings.source == .mpd && store.settings.askPauseOnExit && store.status.state == "play" else {
             store.stop()
             return .terminateNow
         }
@@ -82,7 +98,7 @@ final class SMPCDelegate: NSObject, NSApplicationDelegate {
                 Button("Settings…") { PlayerStore.shared.showSettings = true }
                     .keyboardShortcut(",", modifiers: [.command])
             }
-            CommandMenu("Navigate") {
+            CommandGroup(before: .toolbar) {
                 ForEach(Page.allCases, id: \.self) { page in
                     Button(page.rawValue) { PlayerStore.shared.page = page }
                 }

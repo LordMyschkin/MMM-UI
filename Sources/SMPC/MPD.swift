@@ -10,10 +10,35 @@ struct Song: Identifiable, Equatable, Sendable, Codable {
     var id: Int = -1
     var position: Int = -1
     var duration: Double = 0
+    var albumArtist: String?
+    var hasAlbumTag: Bool?
+    var trackNumber: Int?
+    var discNumber: Int?
 
     var displayTitle: String { title.isEmpty ? URL(fileURLWithPath: file).lastPathComponent : title }
     var displayArtist: String { artist.isEmpty ? "Unknown artist" : artist }
     var durationText: String { duration > 0 ? clock(duration) : "–" }
+    var parentFolder: String { (file as NSString).deletingLastPathComponent }
+
+    func albumMatches(_ other: Song) -> Bool {
+        guard album == other.album else { return false }
+        if let albumArtist, !albumArtist.isEmpty, let otherArtist = other.albumArtist, !otherArtist.isEmpty {
+            return albumArtist == otherArtist
+        }
+        return parentFolder == other.parentFolder || (!artist.isEmpty && artist == other.artist)
+    }
+
+    static func albumOrder(_ songs: [Song]) -> [Song] {
+        var seen = Set<String>()
+        return Array(songs.filter { seen.insert($0.file).inserted }.sorted {
+            if ($0.discNumber ?? 1) != ($1.discNumber ?? 1) {
+                return ($0.discNumber ?? 1) < ($1.discNumber ?? 1)
+            }
+            if let a = $0.trackNumber, let b = $1.trackNumber, a != b { return a < b }
+            if ($0.trackNumber != nil) != ($1.trackNumber != nil) { return $0.trackNumber != nil }
+            return $0.file.localizedStandardCompare($1.file) == .orderedAscending
+        }.prefix(10))
+    }
 }
 
 struct LibraryEntry: Sendable {
@@ -186,6 +211,14 @@ struct MPDClient: Hashable, Sendable {
         Self.entries(try await request(path.isEmpty ? "lsinfo" : "lsinfo \(Self.quote(path))"))
     }
 
+    func albumTracks(for song: Song) async throws -> [Song] {
+        if !song.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let tracks = Self.songs(try await request("find album \(Self.quote(song.album))"))
+            return Song.albumOrder(tracks.filter { song.albumMatches($0) })
+        }
+        return Song.albumOrder(try await browse(song.parentFolder).compactMap(\.song))
+    }
+
     func folderTracks(_ path: String = "") async throws -> [String] {
         let response = try await request(path.isEmpty ? "listall" : "listall \(Self.quote(path))")
         return response.compactMap { line in
@@ -288,7 +321,10 @@ struct MPDClient: Hashable, Sendable {
                     album: attributes["album"] ?? "", composer: attributes["composer"] ?? "",
                     id: Int(attributes["id"] ?? "") ?? -1,
                     position: Int(attributes["pos"] ?? "") ?? -1,
-                    duration: Double(attributes["duration"] ?? attributes["time"] ?? "") ?? 0)
+                    duration: Double(attributes["duration"] ?? attributes["time"] ?? "") ?? 0,
+                    albumArtist: attributes["albumartist"],
+                    trackNumber: attributes["track"]?.split(separator: "/").first.flatMap { Int($0) },
+                    discNumber: attributes["disc"]?.split(separator: "/").first.flatMap { Int($0) })
             }
             result.append(LibraryEntry(kind: currentKind, path: currentPath, song: song))
         }
